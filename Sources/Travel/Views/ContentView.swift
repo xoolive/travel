@@ -121,6 +121,15 @@ struct ContentView: View {
         showSources || state.selectedID != nil
     }
 
+    private var auroraHelp: String {
+        guard state.showsAurora else { return "Show the aurora forecast (NOAA SWPC OVATION)" }
+        guard let grid = state.aurora else { return "Aurora forecast: none saved near the displayed time" }
+        let format = Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute()
+        let valid = Date(timeIntervalSince1970: grid.forecast).formatted(format)
+        let observed = Date(timeIntervalSince1970: grid.observation).formatted(format)
+        return "Aurora forecast for \(valid)Z (observed \(observed)Z), NOAA SWPC OVATION"
+    }
+
     private var controls: some View {
         HStack(spacing: 2) {
             Toggle(isOn: $showSources) {
@@ -143,6 +152,12 @@ struct ContentView: View {
             }
             .help("Frame the data on the map")
             .disabled(state.dataset?.hasPositions != true)
+
+            Toggle(isOn: $state.showsAurora) {
+                Image(systemName: "sparkles")
+            }
+            .toggleStyle(.button)
+            .help(auroraHelp)
 
             Menu {
                 Picker("Map style", selection: $style) {

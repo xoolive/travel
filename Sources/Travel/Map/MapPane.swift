@@ -18,6 +18,7 @@ struct MapPane: View {
             plans: Array(state.planRoutes.values).map { $0.map(\.position) },
             mineNote: state.mineNote,
             centerline: state.mineAlignment?.ongoing == true ? state.mineCenterline : [],
+            aurora: state.showsAurora ? state.aurora : nil,
             style: style,
             focus: focus,
             zoomRequest: zoomRequest,

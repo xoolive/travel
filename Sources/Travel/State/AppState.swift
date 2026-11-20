@@ -150,7 +150,12 @@ final class AppState {
 
     /// Displayed instant, seconds since 1970.
     var currentTime: Double = 0 {
-        didSet { if oldValue != currentTime { refresh() } }
+        didSet {
+            if oldValue != currentTime {
+                refresh()
+                refreshAurora()
+            }
+        }
     }
 
     var isPlaying = false
@@ -193,6 +198,59 @@ final class AppState {
             liveSources = LiveSource.defaults
         }
         reloadOwnFlights()
+        if showsAurora { startAurora() }
+    }
+
+    // MARK: Aurora forecast layer
+
+    static let auroraKey = "showsAurora"
+    /// The aurora layer is shown (remembered across launches).
+    var showsAurora = UserDefaults.standard.bool(forKey: AppState.auroraKey) {
+        didSet {
+            guard showsAurora != oldValue else { return }
+            UserDefaults.standard.set(showsAurora, forKey: Self.auroraKey)
+            if showsAurora { startAurora() } else { auroraTask?.cancel(); auroraTask = nil }
+        }
+    }
+    /// The forecast for the displayed time, if one was saved near it.
+    private(set) var aurora: AuroraGrid?
+    @ObservationIgnored private var auroraTask: Task<Void, Never>?
+    @ObservationIgnored private var auroraFiles: [(forecast: Double, url: URL)] = []
+    @ObservationIgnored private var auroraURL: URL?
+
+    /// While the layer is on: fetch every 5 minutes (each new version is
+    /// kept in `~/aurora`), and show the version nearest the displayed time.
+    private func startAurora() {
+        auroraTask?.cancel()
+        auroraTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let files = await Task.detached(priority: .utility) { () -> [(forecast: Double, url: URL)] in
+                    await Aurora.fetch()
+                    return Aurora.saved()
+                }.value
+                guard let self else { return }
+                auroraFiles = files
+                refreshAurora()
+                try? await Task.sleep(for: .seconds(300))
+            }
+        }
+    }
+
+    private func refreshAurora() {
+        guard showsAurora else { return }
+        // Nothing displayed yet: the present.
+        let t = dataset == nil || currentTime == 0 ? Date().timeIntervalSince1970 : currentTime
+        let url = Aurora.nearest(t, in: auroraFiles)
+        guard url != auroraURL else { return }
+        auroraURL = url
+        guard let url else {
+            aurora = nil
+            return
+        }
+        Task {
+            let grid = await Task.detached(priority: .utility) { Aurora.load(url) }.value
+            if auroraURL == url { aurora = grid }
+        }
     }
 
     /// Reads the user's flights from Flighty in the background.

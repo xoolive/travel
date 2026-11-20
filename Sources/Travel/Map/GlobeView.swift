@@ -45,6 +45,8 @@ struct GlobeView: NSViewRepresentable {
     var mineNote: String?
     /// Extended centreline of the runway the user's aircraft is aligned with.
     var centerline: [LatLon] = []
+    /// Aurora forecast shown as shading, when the layer is on.
+    var aurora: AuroraGrid?
     var style: GlobeStyle
     var focus: MapFocus?
     /// Incremented to frame the data closely.
@@ -88,6 +90,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.syncPlans(plans, on: map)
         coordinator.syncRadars(radars, on: map)
         coordinator.syncMine(mineID, route: route, note: mineNote, centerline: centerline, on: map)
+        coordinator.syncAurora(aurora, on: map)
         coordinator.refreshIcons(on: map)
     }
 
@@ -143,6 +146,8 @@ struct GlobeView: NSViewRepresentable {
         var markAnnotations: [String: MarkAnnotation] = [:]
         /// Dashed lines from datalink envelopes to their ground station.
         var markLinks: [String: MKPolyline] = [:]
+
+        var auroraOverlay: AuroraOverlay?
 
         var planLines: [MKPolyline] = []
         var planSignature: [Double] = []
@@ -292,6 +297,7 @@ struct GlobeView: NSViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
+            if overlay is AuroraOverlay { return AuroraRenderer(overlay: overlay) }
             guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let renderer = MKPolylineRenderer(polyline: line)
             if line.title == Self.planTitle {
