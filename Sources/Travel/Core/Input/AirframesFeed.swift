@@ -5,7 +5,13 @@ import Foundation
 /// Socket.IO websocket is handled here, and each message is decoded by
 /// datalink's library (Rust, through UniFFI) into the JSON line the CLI
 /// writes. Lines are ingested like any other, and appended to the day's
-/// recording (`~/Documents/data/travel/vdl2/<year>/<yyyyMMdd>_airframes.jsonl`).
+/// recording (`~/Documents/data/travel/vdl2/<year>/<yyyyMMdd>_airframes.jsonl`)
+/// unless recording is off.
+///
+/// With a radius, only messages of aircraft within it of `center` (the
+/// aircraft followed, set by the application) are kept; a message without
+/// a position counts where its aircraft was last seen. Without a center,
+/// everything is kept.
 /// Reconnects after failures, waiting from 1 s up to 60 s.
 final class AirframesFeed: LiveFeeding, @unchecked Sendable {
     static let endpoint = URL(string: "wss://ws.airframes.io/socket.io/?EIO=4&transport=websocket")!
@@ -13,6 +19,9 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
     static let tokenAccount = "airframes.io token"
 
     private let name: String
+    /// Metres; 0 keeps everything.
+    private let radius: Double
+    private let recordMode: LiveSource.Recording
     private let queue = DispatchQueue(label: "travel.airframes")
     private let onStatus: @Sendable (LiveFeed.Status) -> Void
     private let onBatch: @Sendable ([Series]) -> Void
@@ -28,6 +37,16 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
     private var task: URLSessionWebSocketTask?
     private var recording: (day: String, handle: FileHandle)?
     private var decodeErrors = 0
+    /// Where each aircraft was last reported, by address.
+    private var lastSeen: [String: LatLon] = [:]
+    private var _center: LatLon?
+    private let lock = NSLock()
+
+    /// Where the radius is measured from; set from any thread.
+    var center: LatLon? {
+        get { lock.withLock { _center } }
+        set { lock.withLock { _center = newValue } }
+    }
 
     init(
         source: LiveSource,
@@ -35,6 +54,8 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
         onBatch: @escaping @Sendable ([Series]) -> Void
     ) {
         name = source.name
+        radius = max(0, source.radius ?? 0) * 1000
+        recordMode = source.record ?? .kept
         self.onStatus = onStatus
         self.onBatch = onBatch
     }
@@ -131,7 +152,12 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
     private func event(_ body: Substring) {
         guard let array = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [Any], array.count >= 2,
               let name = array[0] as? String, name == "message",
-              let payload = try? JSONSerialization.data(withJSONObject: array[1]),
+              let row = array[1] as? [String: Any]
+        else { return }
+        let kept = keeps(row)
+        // Decoded only when ingested or recorded.
+        guard kept || recordMode == .everything,
+              let payload = try? JSONSerialization.data(withJSONObject: row),
               let json = String(data: payload, encoding: .utf8)
         else { return }
         let line: String
@@ -142,9 +168,26 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
             return
         }
         var bytes = Array(line.utf8)
-        bytes.withUnsafeBytes { builder.ingest(line: $0) }
+        if kept { bytes.withUnsafeBytes { builder.ingest(line: $0) } }
         bytes.append(0x0A)
-        record(Data(bytes))
+        if recordMode == .everything || (kept && recordMode == .kept) { record(Data(bytes)) }
+    }
+
+    /// Within the radius of the center: the row's position (Airframes'
+    /// flight tracking, or the message's own), else its aircraft's last one.
+    private func keeps(_ row: [String: Any]) -> Bool {
+        let address = ((row["airframe"] as? [String: Any])?["icao"] as? String ?? row["from_hex"] as? String)?.lowercased()
+        func position(_ object: [String: Any]?) -> LatLon? {
+            guard let latitude = (object?["latitude"] as? NSNumber)?.doubleValue,
+                  let longitude = (object?["longitude"] as? NSNumber)?.doubleValue,
+                  latitude != 0 || longitude != 0, abs(latitude) <= 90, abs(longitude) <= 180 else { return nil }
+            return LatLon(latitude: latitude, longitude: longitude)
+        }
+        let here = position(row["flight"] as? [String: Any]) ?? position(row)
+        if let address, let here { lastSeen[address] = here }
+        guard radius > 0, let center else { return true }
+        guard let at = here ?? address.flatMap({ lastSeen[$0] }) else { return false }
+        return Geo.distance(at, center) <= radius
     }
 
     /// Appends to the day's file (UTC), opened again when the day changes.

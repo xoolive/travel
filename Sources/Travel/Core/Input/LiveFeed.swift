@@ -43,6 +43,22 @@ struct LiveSource: Identifiable, Codable, Hashable {
     /// A service connected to directly (no Redis); nil for Redis and receivers.
     var service: Service?
 
+    /// Airframes.io: keep only messages within this many kilometres of the
+    /// aircraft followed (the user's, else the selected one, else the Mac);
+    /// nil or 0 keeps everything.
+    var radius: Double?
+    /// Airframes.io: what is written to the day's file.
+    var record: Recording?
+
+    enum Recording: String, Codable, Hashable, CaseIterable {
+        /// Nothing.
+        case off
+        /// What the radius keeps (the default).
+        case kept
+        /// The whole feed, whatever the radius.
+        case everything
+    }
+
     enum Service: String, Codable, Hashable {
         /// Airframes.io's websocket, decoded by datalink's library; its
         /// token is in the keychain.
@@ -64,11 +80,17 @@ struct LiveSource: Identifiable, Codable, Hashable {
 }
 
 extension LiveSource {
-    /// Parses redis://host:port/channel1,channel2, or airframes:// (the
-    /// Airframes.io websocket, with the token from the keychain).
+    /// Parses redis://host:port/channel1,channel2, or
+    /// airframes://?radius=<km>&record=off|kept|everything (the Airframes.io
+    /// websocket, with the token from the keychain).
     init?(url text: String) {
         if text.hasPrefix("airframes:") {
-            self.init(name: "Airframes.io", address: "airframes.io", channels: "", service: .airframes)
+            // airframes://?radius=300&record=off
+            let items = URLComponents(string: text)?.queryItems ?? []
+            let value = { (name: String) in items.first { $0.name == name }?.value }
+            self.init(name: "Airframes.io", address: "airframes.io", channels: "", service: .airframes,
+                      radius: value("radius").flatMap(Double.init),
+                      record: value("record").flatMap(Recording.init(rawValue:)))
             return
         }
         guard let url = URL(string: text), url.scheme == "redis", let host = url.host else { return nil }

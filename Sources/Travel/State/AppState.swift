@@ -247,12 +247,35 @@ final class AppState {
         startUpcomingPlans()
         // The globe turns towards where the Mac is, unless data came first.
         locator.locate { [weak self] here in
+            self?.here = here
             guard let self, self.dataset == nil, self.requestedFocus == nil else { return }
             self.requestedFocus = MapFocus(id: UUID(), center: here, extent: 0)
         }
     }
 
     @ObservationIgnored private let locator = Locator()
+    /// Where the Mac is, when Location Services told.
+    @ObservationIgnored private var here: LatLon?
+
+    /// What a live source's radius is measured from: the user's aircraft,
+    /// else the selected one, else the Mac.
+    private func followedPosition() -> LatLon? {
+        for id in [mineID, selectedID].compactMap({ $0 }) {
+            if let entity = entities.first(where: { $0.id == id }),
+               let latitude = entity.latitude, let longitude = entity.longitude {
+                return LatLon(latitude: latitude, longitude: longitude)
+            }
+        }
+        return here
+    }
+
+    /// Keeps the radius of the Airframes.io feeds on the aircraft followed.
+    private func refreshFeedCenters() {
+        let center = followedPosition()
+        for feed in feeds.values {
+            (feed as? AirframesFeed)?.center = center
+        }
+    }
 
     // MARK: Aurora forecast layer
 
@@ -853,9 +876,14 @@ final class AppState {
                     }
                 }
             }
-        let feed: LiveFeeding = switch source.service {
-        case .airframes: AirframesFeed(source: source, onStatus: onStatus, onBatch: onBatch)
-        case nil: LiveFeed(source: source, onStatus: onStatus, onBatch: onBatch)
+        let feed: LiveFeeding
+        switch source.service {
+        case .airframes:
+            let airframes = AirframesFeed(source: source, onStatus: onStatus, onBatch: onBatch)
+            airframes.center = followedPosition()
+            feed = airframes
+        case nil:
+            feed = LiveFeed(source: source, onStatus: onStatus, onBatch: onBatch)
         }
         feeds[id] = feed
         liveStatus[id] = .connecting
@@ -1122,6 +1150,7 @@ final class AppState {
         entities = dataset.entities(at: currentTime)
         refreshMine()
         if let visible = withinRadioHorizon(entities) { entities = visible }
+        refreshFeedCenters()
         refreshTrack()
         // On board, ground stations within the radio horizon only.
         let reach = mineHere().map { here in

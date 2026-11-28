@@ -143,8 +143,14 @@ struct LiveSourceEditor: View {
                 Form {
                     TextField("Name", text: $source.name, prompt: Text("Airframes.io"))
                     SecureField("Token", text: $token, prompt: Text(hasToken ? "Saved in the keychain" : "Airframes.io API token"))
+                    TextField("Radius (km)", value: $source.radius, format: .number, prompt: Text("Everything"))
+                    Picker("Record", selection: Binding(get: { source.record ?? .kept }, set: { source.record = $0 })) {
+                        Text("Off").tag(LiveSource.Recording.off)
+                        Text("What the radius keeps").tag(LiveSource.Recording.kept)
+                        Text("Everything").tag(LiveSource.Recording.everything)
+                    }
                 }
-                Text("Messages from Airframes.io's websocket, decoded by datalink's library, and recorded in ~/Documents/data/travel/vdl2/<year>/<day>_airframes.jsonl. The token is kept in your login keychain; leave it empty to keep the saved one.")
+                Text("Messages from Airframes.io's websocket, decoded by datalink's library. The radius keeps only aircraft around the one followed (yours, else the selected one, else this Mac); empty keeps the whole world. Recordings go to ~/Documents/data/travel/vdl2/<year>/<day>_airframes.jsonl. The token is kept in your login keychain; leave it empty to keep the saved one.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
