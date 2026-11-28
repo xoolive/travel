@@ -15,6 +15,27 @@ struct OwnFlight: Sendable, Equatable {
     /// Best known departure and arrival times (actual, else estimated, else scheduled).
     var departure: Double
     var arrival: Double
+    /// Flighty's times one by one, seconds since 1970; nil when unknown.
+    var times = Times()
+
+    /// Gate times, best known: what timetables and B2B's EOBT refer to.
+    var offBlock: Double { times.offBlockActual ?? times.offBlockEstimated ?? times.offBlockScheduled ?? departure }
+    var inBlock: Double { times.inBlockActual ?? times.inBlockEstimated ?? times.inBlockScheduled ?? arrival }
+
+    struct Times: Sendable, Equatable {
+        var offBlockScheduled: Double?
+        var offBlockEstimated: Double?
+        var offBlockActual: Double?
+        var takeOffEstimated: Double?
+        var takeOffActual: Double?
+        var landingEstimated: Double?
+        var landingActual: Double?
+        var inBlockScheduled: Double?
+        var inBlockEstimated: Double?
+        var inBlockActual: Double?
+    }
+
+    var id: String { "\(number)@\(Int(departure))" }
 
     /// Whether `t` falls during the flight, with half an hour either side.
     func covers(_ t: Double) -> Bool {
@@ -38,7 +59,11 @@ enum Flighty {
                         f.departureScheduleGateOriginal, f.lastKnownDepartureDate),
                coalesce(f.arrivalScheduleRunwayActual, f.arrivalScheduleGateActual,
                         f.arrivalScheduleRunwayEstimated, f.arrivalScheduleGateEstimated,
-                        f.arrivalScheduleGateOriginal, f.lastKnownArrivalDate)
+                        f.arrivalScheduleGateOriginal, f.lastKnownArrivalDate),
+               f.departureScheduleGateOriginal, f.departureScheduleGateEstimated, f.departureScheduleGateActual,
+               f.departureScheduleRunwayEstimated, f.departureScheduleRunwayActual,
+               f.arrivalScheduleRunwayEstimated, f.arrivalScheduleRunwayActual,
+               f.arrivalScheduleGateOriginal, f.arrivalScheduleGateEstimated, f.arrivalScheduleGateActual
         FROM Flight f
         JOIN UserFlight u ON u.flightId = f.id AND u.isMyFlight = 1 AND u.deleted IS NULL
         JOIN User me ON me.remoteId = u.userId
@@ -71,6 +96,11 @@ enum Flighty {
             let value = String(cString: bytes).trimmingCharacters(in: .whitespaces)
             return value.isEmpty ? nil : value
         }
+        func time(_ column: Int32) -> Double? {
+            guard sqlite3_column_type(statement, column) != SQLITE_NULL else { return nil }
+            let value = sqlite3_column_double(statement, column)
+            return value > 0 ? value : nil
+        }
         var flights: [OwnFlight] = []
         while sqlite3_step(statement) == SQLITE_ROW {
             let departure = sqlite3_column_double(statement, 8)
@@ -86,7 +116,13 @@ enum Flighty {
                 callsign: text(1).flatMap { icao in text(0).map { icao + $0.drop { !$0.isNumber } } },
                 aircraftType: text(7),
                 departure: departure,
-                arrival: arrival
+                arrival: arrival,
+                times: OwnFlight.Times(
+                    offBlockScheduled: time(10), offBlockEstimated: time(11), offBlockActual: time(12),
+                    takeOffEstimated: time(13), takeOffActual: time(14),
+                    landingEstimated: time(15), landingActual: time(16),
+                    inBlockScheduled: time(17), inBlockEstimated: time(18), inBlockActual: time(19)
+                )
             ))
         }
         return flights.sorted { $0.departure < $1.departure }

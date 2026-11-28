@@ -14,6 +14,25 @@ struct AuroraGrid: Sendable, Equatable {
     func value(latitude: Int, longitude: Int) -> UInt8 {
         values[(latitude + 90) * Self.longitudes + ((longitude % 360) + 360) % 360]
     }
+
+    /// At the nearest grid point.
+    func value(at position: LatLon) -> Int {
+        Int(value(latitude: Int(position.latitude.rounded()), longitude: Int(position.longitude.rounded())))
+    }
+
+    /// The highest probability within `radius` metres (an aurora about
+    /// 100 km up is seen that far from cruise level), and its bearing.
+    func strongest(around position: LatLon, radius: Double = 500_000) -> (value: Int, bearing: Double)? {
+        var best: (value: Int, bearing: Double)?
+        for distance in stride(from: 100_000.0, through: radius, by: 100_000) {
+            for bearing in stride(from: 0.0, to: 360, by: 15) {
+                let point = Geo.destination(position, bearing: bearing, distance: distance)
+                let v = value(at: point)
+                if v > (best?.value ?? 0) { best = (v, bearing) }
+            }
+        }
+        return best
+    }
 }
 
 /// Fetches the OVATION aurora forecast and keeps every version it gets, so

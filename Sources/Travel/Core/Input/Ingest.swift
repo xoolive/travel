@@ -132,11 +132,72 @@ final class Builder {
         }
 
         collect(message, Self.aircraftChannels, into: i, t: t)
-        for key in Self.commB {
-            if let register = message[key] as? NSDictionary {
-                collect(register, Self.aircraftChannels, into: i, t: t)
-            }
+        // PROVISIONAL (see ~/bds50_60.md): this belongs in the decoder
+        // (rs1090 Comm-B sanitising), not here. A reply the decoder could
+        // read as several registers: keep the one reading that agrees with
+        // what the aircraft broadcasts (ADS-B), none when that does not
+        // settle it.
+        let registers = Self.commB.compactMap { key in (message[key] as? NSDictionary).map { (key, $0) } }
+        let altitude = number(message, "altitude")
+        var kept = registers.filter { key, register in
+            key != "bds60" || Self.plausibleSpeeds(register, altitude: altitude)
         }
+        if kept.count > 1 {
+            let speed = latest(.groundspeed, of: i, at: t)
+            let track = latest(.track, of: i, at: t)
+            kept = kept.filter { key, register in
+                Self.agrees(key, register, groundspeed: speed, track: track, altitude: altitude)
+            }
+            if kept.count > 1 { kept = [] }
+        }
+        for (_, register) in kept {
+            collect(register, Self.aircraftChannels, into: i, t: t)
+        }
+    }
+
+    /// The latest value of a channel within 30 s before `t`.
+    private func latest(_ channel: Channel, of i: Int, at t: Double) -> Double? {
+        guard let sample = series[i].channels[channel.rawValue].last(where: { $0.t <= t }), t - sample.t <= 30 else { return nil }
+        return sample.v
+    }
+
+    /// PROVISIONAL (see ~/bds50_60.md). Whether one reading of an ambiguous
+    /// Comm-B reply agrees with the aircraft's own ADS-B ground speed and
+    /// track.
+    static func agrees(_ key: String, _ register: NSDictionary, groundspeed: Double?, track: Double?, altitude: Double?) -> Bool {
+        func value(_ name: String) -> Double? { (register[name] as? NSNumber)?.doubleValue }
+        func angle(_ a: Double, _ b: Double) -> Double { abs((a - b + 540).truncatingRemainder(dividingBy: 360) - 180) }
+        switch key {
+        case "bds50":
+            if let gs = value("groundspeed"), let groundspeed, abs(gs - groundspeed) > 30 { return false }
+            if let trk = value("track"), let track, angle(trk, track) > 15 { return false }
+            return value("groundspeed") != nil || value("track") != nil
+        case "bds60":
+            if let heading = value("heading"), let track, angle(heading, track) > 40 { return false }
+            return value("IAS") != nil || value("Mach") != nil
+        case "bds40":
+            guard let selected = value("selected_mcp") ?? value("selected_fms") else { return false }
+            return selected.truncatingRemainder(dividingBy: 100) == 0 && (0...51_000).contains(selected)
+        default:
+            return false
+        }
+    }
+
+    /// PROVISIONAL (see ~/bds50_60.md), to move into the decoder. A BDS 6,0
+    /// reply whose Mach does not match its own IAS at the reply's altitude
+    /// (standard atmosphere, within 0.05) is another register taken for 6,0:
+    /// seen during climbs and descents, where the registers' contents overlap
+    /// most.
+    static func plausibleSpeeds(_ register: NSDictionary, altitude: Double?) -> Bool {
+        guard let ias = (register["IAS"] as? NSNumber)?.doubleValue,
+              let mach = (register["Mach"] as? NSNumber)?.doubleValue,
+              let altitude, ias > 0 else { return true }
+        let h = altitude * 0.3048
+        let p = h < 11_000 ? 101_325 * pow(1 - 2.25577e-5 * h, 5.25588) : 22_632 * exp(-(h - 11_000) / 6341.6)
+        let cas = ias * 0.514444
+        let qc = 101_325 * (pow(1 + 0.2 * pow(cas / 340.294, 2), 3.5) - 1)
+        let expected = sqrt(5 * (pow(qc / p + 1, 2.0 / 7) - 1))
+        return abs(expected - mach) <= 0.05
     }
 
     /// Interrogations carry the target address in their parity; "ffffff"
@@ -206,6 +267,17 @@ final class Builder {
     private func datalink(_ message: NSDictionary, t: Double) {
         if let airframes = message["airframes"] as? NSDictionary {
             relayed(message, airframes, t: t)
+            return
+        }
+        // Airframes.io events in the earlier layout (datalink 0.3): the
+        // aircraft under `aircraft`, the event under `message.airframes`.
+        if let airframes = (message["message"] as? NSDictionary)?["airframes"] as? NSDictionary {
+            let flat = NSMutableDictionary(dictionary: message)
+            if let aircraft = message["aircraft"] as? NSDictionary {
+                flat["icao24"] = aircraft["icao24"]
+                flat["registration"] = aircraft["registration"]
+            }
+            relayed(flat, airframes, t: t)
             return
         }
         if let squitter = message["squitter"] as? NSDictionary {
@@ -446,12 +518,17 @@ final class Builder {
         if let bearer, !["VDL2", "ACARS", "DECODED"].contains(bearer) { summary = "\(bearer) \(summary)" }
 
         let i = slot(aircraft, .aircraft)
+        series[i].relayedCount += 1
         if let registration = text(message, "registration") ?? text(payload, "tail"), series[i].info.registration == nil {
             series[i].info.registration = registration
         }
+        // Airframes gives the ground station's address only: placed from
+        // datalink's VDL2 station table when it knows it.
+        let known = GroundStations.station(station)
         series[i].datalink.append(DatalinkMessage(
             t: t, channel: number(payload, "frequency"), station: station,
-            stationName: arinc.flatMap { text($0, "atsu_address") },
+            stationName: arinc.flatMap { text($0, "atsu_address") } ?? known?.name,
+            stationPosition: known?.position,
             fromAircraft: fromAircraft, summary: summary, text: text(payload, "text")
         ))
         // An ADS-C report is more precise and more recent than what

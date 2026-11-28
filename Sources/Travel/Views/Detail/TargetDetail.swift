@@ -1,27 +1,252 @@
+import Charts
 import SwiftUI
 
-/// The filed flight plan of an aircraft: route, times and ICAO field 15.
+/// The filed flight plan of an aircraft, from B2B: departure and arrival
+/// cards with their times, the regulation affecting it, ICAO field 15; and
+/// a button to download it again.
 struct FlightPlanView: View {
+    @Bindable var state: AppState
     let plan: FlightPlan
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack {
-                Text("FLIGHT PLAN")
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Text("FLIGHT PLAN · UTC")
                     .font(.caption2.weight(.semibold))
                     .foregroundStyle(.secondary)
+                    .help("All times UTC; +1 means the next day after the EOBT. ETOA is the filed arrival time, never updated; ATOA is NM's current arrival time, shown with ~ until the flight ends, then the actual one.")
                 Spacer()
-                Text([plan.callsign, plan.aircraftType].compactMap { $0 }.joined(separator: " · "))
-                    .font(.caption2.monospaced())
-                    .foregroundStyle(.secondary)
+                if state.planRefreshing.contains(plan.id) {
+                    ProgressView().controlSize(.mini)
+                } else {
+                    Button {
+                        Task { await state.refreshPlan(plan) }
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .help("Download the flight plan again from B2B (the saved copy is kept if B2B cannot be reached)")
+                }
             }
-            Text("\(plan.departure) → \(plan.destination) · EOBT \(plan.eobt.split(separator: " ").last.map(String.init) ?? plan.eobt)")
-                .font(.callout)
+            if let note = state.planRefreshNote[plan.id] {
+                Text(note).font(.caption2).foregroundStyle(.secondary)
+            }
+
+            HStack(alignment: .top, spacing: 6) {
+                AirportCard(code: plan.departure, rows: departureRows + departurePlace,
+                            onSelect: { state.focus(airport: plan.departure) },
+                            onStand: { state.focus(stand: $0, at: plan.departure) })
+                Image(systemName: "arrow.right")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 8)
+                AirportCard(code: plan.destination, rows: arrivalRows + arrivalPlace,
+                            onSelect: { state.focus(airport: plan.destination) },
+                            onStand: { state.focus(stand: $0, at: plan.destination) })
+            }
+
+            regulationView
+
             Text(plan.route)
-                .font(.callout.monospaced())
+                .font(.caption.monospaced())
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
+                .foregroundStyle(.secondary)
         }
+    }
+
+    /// Estimated, calculated (slot) and actual times at departure.
+    private var departureRows: [AirportCard.Row] {
+        let t = plan.times
+        return [
+            .init("EOBT", plan.eobt, reference: plan.eobt),
+            .init("COBT", t.cobt, reference: plan.eobt, highlight: true),
+            .init("TOBT", t.tobt, reference: plan.eobt),
+            .init("TSAT", t.tsat, reference: plan.eobt),
+            .init("ETOT", t.etot, reference: plan.eobt),
+            .init("CTOT", t.ctot, reference: plan.eobt, highlight: true),
+            .init("TTOT", t.ttot, reference: plan.eobt),
+            .init("AOBT", t.aobt, reference: plan.eobt, actual: true),
+            .init("ATOT", t.atot, reference: plan.eobt, actual: true),
+        ].filter { $0.value != nil }
+    }
+
+    /// B2B's "estimated" arrival is the filed one, never updated; its
+    /// "actual" arrival is NM's current estimate until the flight ends.
+    private var arrivalRows: [AirportCard.Row] {
+        let t = plan.times
+        let landed = plan.flightState == "TERMINATED"
+        return [
+            .init("ETOA", t.eta, reference: plan.eobt),
+            .init("CTOA", t.cta, reference: plan.eobt, highlight: true),
+            .init(landed ? "ATOA" : "ATOA~", t.ata, reference: plan.eobt, actual: landed),
+            .init("SIBT", t.sibt, reference: plan.eobt),
+            .init(t.inBlocked ? "AIBT" : "EIBT", t.inBlock, reference: plan.eobt, actual: t.inBlocked),
+        ].filter { $0.value != nil }
+    }
+
+    /// Procedure, runway and stand, as B2B and the airports give them (the
+    /// stand may still change after the last update). A procedure that
+    /// replaced the filed one comes with the filed one, in green.
+    private var arrivalPlace: [AirportCard.Row] {
+        let t = plan.times
+        return Self.place("STAR", t.star, filed: state.planRoutes[plan.id]?.filedSTAR, runway: t.arrivalRunway, stand: t.stand)
+    }
+
+    private var departurePlace: [AirportCard.Row] {
+        let t = plan.times
+        return Self.place("SID", t.sid, filed: state.planRoutes[plan.id]?.filedSID, runway: t.departureRunway, stand: t.departureStand)
+    }
+
+    private static func place(_ kind: String, _ procedure: String?, filed: String?, runway: String?, stand: String?) -> [AirportCard.Row] {
+        [
+            .text(kind, procedure),
+            .text("filed", filed, filed: true),  // dimmed, as the filed route on the map
+            .text("RWY", runway),
+            .text("Stand", stand),
+        ].filter { $0.value != nil }
+    }
+
+    @ViewBuilder
+    private var regulationView: some View {
+        if let regulation = plan.regulation {
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 4) {
+                    Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                    Text("Regulation \(regulation.id)").fontWeight(.medium)
+                    if let location = regulation.location { Text("· \(location)").foregroundStyle(.secondary) }
+                }
+                .font(.callout)
+                Text([
+                    regulation.delay.map { "ATFM delay \($0) min" },
+                    plan.times.ctot.map { "CTOT \(AirportCard.Row.clock($0, reference: plan.eobt))" },
+                ].compactMap { $0 }.joined(separator: " · "))
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                if regulation.all.count > 1 || regulation.all.first?.trafficVolume != nil {
+                    ForEach(Array(regulation.all.enumerated()), id: \.offset) { n, affecting in
+                        Text([affecting.id, affecting.location, affecting.trafficVolume.map { "TV \($0)" }]
+                                .compactMap { $0 }.joined(separator: " · ")
+                             + (n == 0 ? " (most penalising)" : ""))
+                            .font(.caption2.monospaced())
+                            .foregroundStyle(n == 0 ? .primary : .secondary)
+                    }
+                } else if regulation.others {
+                    Text("Other regulations too").font(.caption2).foregroundStyle(.secondary)
+                }
+                ForEach(Array(plan.regulationHistory.enumerated()), id: \.offset) { _, change in
+                    Text("\(AirportCard.Row.clock(change.at, reference: plan.eobt)) "
+                         + "\(change.from ?? "none") → \(change.to ?? "none")"
+                         + (change.ctot.map { " · CTOT \(AirportCard.Row.clock($0, reference: plan.eobt))" } ?? ""))
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+        } else if plan.exemptFromRegulations {
+            Label("Exempt from regulations", systemImage: "checkmark.shield")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        } else if !plan.regulationHistory.isEmpty {
+            Label("No regulation now (\(plan.regulationHistory.count) earlier)", systemImage: "checkmark.circle")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// One airport of a flight: "LFBO | TLS" and its times.
+struct AirportCard: View {
+    struct Row: Identifiable {
+        let label: String
+        let value: String?
+        let reference: String
+        var highlight = false
+        var actual = false
+        /// A name (procedure, runway, stand), not a time.
+        var isText = false
+        /// The filed procedure that B2B's replaced: dimmed, as on the map.
+        var filed = false
+        var id: String { label }
+
+        static func text(_ label: String, _ value: String?, filed: Bool = false) -> Row {
+            var row = Row(label, value, reference: "")
+            row.isText = true
+            row.filed = filed
+            return row
+        }
+
+        init(_ label: String, _ value: String?, reference: String, highlight: Bool = false, actual: Bool = false) {
+            self.label = label
+            self.value = value
+            self.reference = reference
+            self.highlight = highlight
+            self.actual = actual
+        }
+
+        /// "2026-11-21 04:26" → "04:26+1" against the EOBT's day.
+        static func clock(_ value: String, reference: String) -> String {
+            let day = value.prefix(10), referenceDay = reference.prefix(10)
+            let time = value.dropFirst(11).prefix(5)
+            guard day != referenceDay, let d1 = Self.date(String(day)), let d0 = Self.date(String(referenceDay)) else {
+                return String(time)
+            }
+            let days = Int((d1.timeIntervalSince(d0) / 86_400).rounded())
+            return "\(time)\(days >= 0 ? "+" : "")\(days)"
+        }
+
+        private static let dayFormat: DateFormatter = {
+            let formatter = DateFormatter()
+            formatter.locale = Locale(identifier: "en_US_POSIX")
+            formatter.timeZone = TimeZone(identifier: "UTC")
+            formatter.dateFormat = "yyyy-MM-dd"
+            return formatter
+        }()
+
+        private static func date(_ day: String) -> Date? { dayFormat.date(from: day) }
+    }
+
+    let code: String
+    let rows: [Row]
+    /// Clicking the card zooms on the airport; clicking the stand, on the stand.
+    var onSelect: (() -> Void)?
+    var onStand: ((String) -> Void)?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Text(code).fontWeight(.semibold)
+                if let iata = Airports.iata(of: code) {
+                    Text("|").foregroundStyle(.tertiary)
+                    Text(iata).foregroundStyle(.secondary)
+                }
+            }
+            .font(.callout.monospaced())
+            ForEach(rows) { row in
+                HStack(spacing: 6) {
+                    Text(row.label)
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, alignment: .leading)
+                    Text(row.value.map { row.isText ? $0 : Row.clock($0, reference: row.reference) } ?? "")
+                        .foregroundStyle(row.filed ? AnyShapeStyle(.secondary) : row.highlight ? AnyShapeStyle(.orange)
+                            : row.actual || row.isText ? AnyShapeStyle(.primary) : AnyShapeStyle(.secondary))
+                        .fontWeight(row.actual ? .medium : .regular)
+                        .lineLimit(1)
+                }
+                .font(.caption.monospacedDigit())
+                .contentShape(Rectangle())
+                .onTapGesture {
+                    if row.label == "Stand", let stand = row.value, let onStand { onStand(stand) } else { onSelect?() }
+                }
+                .help(row.label == "Stand" ? "Centre the map on stand \(row.value ?? "")" : "Zoom on \(code)")
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        .onTapGesture { onSelect?() }
+        .help("Zoom on \(code)")
     }
 }
 
@@ -44,7 +269,9 @@ struct TargetDetail: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(entity?.label ?? state.dataset?.name(of: id) ?? id.uppercased())
+                        // Not received now: the last callsign heard, else the plan's.
+                        Text(entity?.label ?? state.dataset?.name(of: id)
+                             ?? state.flightPlan(for: id, callsign: nil)?.callsign ?? id.uppercased())
                             .font(.system(size: 30, weight: .bold, design: .rounded))
                             .lineLimit(1)
                             .minimumScaleFactor(0.6)
@@ -56,6 +283,14 @@ struct TargetDetail: View {
 
                     if let entity {
                         fields(entity)
+                        if state.showsAurora, let grid = state.aurora, entity.kind == .aircraft,
+                           let latitude = entity.latitude, let longitude = entity.longitude {
+                            AuroraLine(
+                                grid: grid, position: LatLon(latitude: latitude, longitude: longitude),
+                                weather: state.spaceWeather,
+                                now: state.currentTime > 0 ? state.currentTime : Date().timeIntervalSince1970
+                            )
+                        }
                     } else {
                         Text("Not received at this time")
                             .foregroundStyle(.secondary)
@@ -63,7 +298,7 @@ struct TargetDetail: View {
 
                     if let plan = state.flightPlan(for: id, callsign: entity?.name ?? state.dataset?.name(of: id)) {
                         Divider()
-                        FlightPlanView(plan: plan)
+                        FlightPlanView(state: state, plan: plan)
                     }
 
                     Divider()
@@ -79,6 +314,9 @@ struct TargetDetail: View {
         var parts = [id.uppercased()]
         if let entity, entity.kind == .aircraft {
             parts.append(contentsOf: [entity.info.registration, entity.info.typecode].compactMap { $0 })
+        }
+        if entity == nil, let plan = state.flightPlan(for: id, callsign: nil) {
+            parts.append(contentsOf: [plan.registration, plan.aircraftType].compactMap { $0 })
         }
         if let entity, entity.kind == .ship, let country = entity.info.country {
             parts.append(country)
@@ -133,5 +371,163 @@ struct TargetDetail: View {
                 .font(.title3.monospacedDigit().weight(.medium))
                 .lineLimit(1)
         }
+    }
+}
+
+/// The aurora forecast where the aircraft is, and the strongest nearby.
+struct AuroraLine: View {
+    let grid: AuroraGrid
+    let position: LatLon
+    var weather: SpaceWeather?
+    var now: Double
+
+    var body: some View {
+        let here = grid.value(at: position)
+        let near = grid.strongest(around: position)
+        let valid = Date(timeIntervalSince1970: grid.forecast)
+            .formatted(Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
+        VStack(alignment: .leading, spacing: 2) {
+            Text("AURORA · FORECAST FOR \(valid)Z")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+            HStack(spacing: 4) {
+                Image(systemName: "sparkles").foregroundStyle(here >= 30 ? .yellow : here >= 10 ? .green : .secondary)
+                Text("\(here) % here" + (near.map { $0.value > here ? " · \($0.value) % within 500 km \(Self.compass($0.bearing))" : "" } ?? ""))
+                    .font(.callout.monospacedDigit())
+            }
+            Text(Self.meaning(max(here, near?.value ?? 0)))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            if let weather {
+                SpaceWeatherView(weather: weather, now: now, magneticLatitude: Aurora.magneticLatitude(position))
+                    .padding(.top, 6)
+            }
+        }
+    }
+
+    static func compass(_ bearing: Double) -> String {
+        let names = ["N", "NE", "E", "SE", "S", "SW", "W", "NW"]
+        return names[Int(((bearing + 22.5).truncatingRemainder(dividingBy: 360)) / 45) % 8]
+    }
+
+    /// OVATION gives the probability of seeing an aurora, not its brightness.
+    static func meaning(_ percent: Int) -> String {
+        switch percent {
+        case ..<10: "Unlikely to be seen"
+        case ..<25: "A faint glow at best, low on the horizon"
+        case ..<50: "Possible, best on a camera"
+        default: "Likely visible"
+        }
+    }
+}
+
+/// Kp over two days (3-hour blocks, observed and forecast, with the
+/// 1-minute estimate), where the oval's edge stands against the aircraft,
+/// and the solar wind's Bz over the last 6 hours.
+struct SpaceWeatherView: View {
+    let weather: SpaceWeather
+    let now: Double
+    let magneticLatitude: Double
+
+    var body: some View {
+        let kp = weather.kp(at: now)
+        VStack(alignment: .leading, spacing: 4) {
+            if let kp {
+                let edge = Aurora.ovalEdge(kp: kp)
+                Text(String(format: "Kp %.1f → oval edge about %.0f° magnetic; you are at %.0f°: %@",
+                            kp, edge, magneticLatitude, Self.position(magneticLatitude, edge: edge)))
+                    .font(.caption)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            kpChart
+            if !recentBz.isEmpty { bzChart }
+        }
+    }
+
+    private var start: Date { Date(timeIntervalSince1970: now - 86_400) }
+    private var end: Date { Date(timeIntervalSince1970: now + 86_400) }
+
+    private var kpChart: some View {
+        Chart {
+            ForEach(weather.kp3h.filter { $0.t + 10_800 > now - 86_400 && $0.t < now + 86_400 }, id: \.t) { block in
+                BarMark(
+                    xStart: .value("Start", Date(timeIntervalSince1970: block.t)),
+                    xEnd: .value("End", Date(timeIntervalSince1970: block.t + 10_800)),
+                    y: .value("Kp", block.kp)
+                )
+                .foregroundStyle(Self.color(block.kp).opacity(block.kind == .predicted ? 0.4 : 0.85))
+            }
+            ForEach(weather.kp1m.filter { $0.t > now - 86_400 && $0.t <= now }, id: \.t) { sample in
+                LineMark(x: .value("Time", Date(timeIntervalSince1970: sample.t)), y: .value("Kp", sample.v))
+                    .foregroundStyle(.white.opacity(0.8))
+                    .lineStyle(StrokeStyle(lineWidth: 1))
+            }
+            RuleMark(x: .value("Now", Date(timeIntervalSince1970: now)))
+                .foregroundStyle(.secondary)
+                .lineStyle(StrokeStyle(lineWidth: 1, dash: [2, 2]))
+        }
+        .chartXScale(domain: start...end)
+        .chartYScale(domain: 0...9)
+        .chartYAxis { AxisMarks(values: [0, 3, 5, 7, 9]) }
+        .chartXAxis {
+            AxisMarks(values: .stride(by: .hour, count: 12)) { _ in
+                AxisGridLine()
+                AxisValueLabel(format: Self.hour, centered: false)
+            }
+        }
+        .frame(height: 70)
+        .overlay(alignment: .topLeading) {
+            Text("KP · 24 h back, 24 h ahead").font(.caption2).foregroundStyle(.secondary)
+        }
+    }
+
+    private var recentBz: [Sample] { weather.bz.filter { $0.t > now - 6 * 3600 && $0.t <= now } }
+
+    private var bzChart: some View {
+        let speed = SpaceWeather.latest(weather.speed, at: now)
+        let bz = SpaceWeather.latest(weather.bz, at: now)
+        return VStack(alignment: .leading, spacing: 2) {
+            Text("SOLAR WIND AT L1 · BZ, 6 h" + (bz.map { String(format: " · now %+.1f nT", $0) } ?? "")
+                 + (speed.map { String(format: " · %.0f km/s", $0) } ?? ""))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Chart {
+                ForEach(recentBz, id: \.t) { sample in
+                    AreaMark(x: .value("Time", Date(timeIntervalSince1970: sample.t)), y: .value("Bz", min(0, sample.v)))
+                        .foregroundStyle(.red.opacity(0.5))
+                    LineMark(x: .value("Time", Date(timeIntervalSince1970: sample.t)), y: .value("Bz", sample.v))
+                        .foregroundStyle(.white.opacity(0.8))
+                        .lineStyle(StrokeStyle(lineWidth: 1))
+                }
+                RuleMark(y: .value("Zero", 0)).foregroundStyle(.secondary)
+            }
+            .chartXScale(domain: Date(timeIntervalSince1970: now - 6 * 3600)...Date(timeIntervalSince1970: now))
+            .chartXAxis {
+                AxisMarks(values: .stride(by: .hour, count: 2)) { _ in
+                    AxisGridLine()
+                    AxisValueLabel(format: Self.hour)
+                }
+            }
+            .frame(height: 50)
+            Text("Southward Bz (red) held for tens of minutes, with a fast wind, brings aurora within about an hour.")
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private static let hour = Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted))
+
+    /// Green when quiet, yellow from Kp 4 (active), red from Kp 5 (storm).
+    static func color(_ kp: Double) -> Color {
+        kp >= 5 ? .red : kp >= 4 ? .yellow : .green
+    }
+
+    /// Where the aircraft is relative to the oval, which spans roughly from
+    /// its equatorward edge to about 10° poleward on the night side.
+    static func position(_ magneticLatitude: Double, edge: Double) -> String {
+        if magneticLatitude < edge - 2 { return "south of the oval" }
+        if magneticLatitude <= edge + 10 { return "under the oval" }
+        return "poleward of it"
     }
 }

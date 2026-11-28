@@ -24,6 +24,11 @@ struct MapFocus: Equatable {
     let center: LatLon
     /// Metres.
     let extent: Double
+    /// Zoom in to frame it, not only turn the globe towards it.
+    var frame = false
+    /// The closest camera distance, metres: an airport or a stand is
+    /// looked at from much closer than a flight.
+    var closest: Double = 30_000
 }
 
 /// MapKit globe showing aircraft, ships and the selected target's track.
@@ -41,6 +46,8 @@ struct GlobeView: NSViewRepresentable {
     var route: [LatLon] = []
     /// Routes of dropped flight plans, departure to destination.
     var plans: [[LatLon]] = []
+    /// The filed SIDs and STARs that B2B replaced (drawn in gray).
+    var replacedPlans: [[LatLon]] = []
     /// Third line of the user's aircraft card (flight, runway alignment).
     var mineNote: String?
     /// Extended centreline of the runway the user's aircraft is aligned with.
@@ -87,7 +94,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.syncSelection(selectedID, on: map)
         coordinator.syncTrack(track, on: map)
         coordinator.syncMarks(marks, on: map)
-        coordinator.syncPlans(plans, on: map)
+        coordinator.syncPlans(plans, replaced: replacedPlans, on: map)
         coordinator.syncRadars(radars, on: map)
         coordinator.syncMine(mineID, route: route, note: mineNote, centerline: centerline, on: map)
         coordinator.syncAurora(aurora, on: map)
@@ -167,11 +174,11 @@ struct GlobeView: NSViewRepresentable {
         /// A new dataset turns the globe towards the data without zooming in;
         /// a zoom request frames the data.
         func syncFocus(_ focus: MapFocus?, zoomRequest: Int, on map: MKMapView) {
-            let zoom = zoomRequest != self.zoomRequest
+            let zoom = zoomRequest != self.zoomRequest || (focus.map { $0.frame && $0.id != focusID } ?? false)
             self.zoomRequest = zoomRequest
             guard let focus, zoom || focus.id != focusID else { return }
             focusID = focus.id
-            let fitting = min(20_000_000, max(30_000, focus.extent * 1.6))
+            let fitting = min(20_000_000, max(focus.closest, focus.extent * 1.6))
             let camera = MKMapCamera(
                 lookingAtCenter: CLLocationCoordinate2D(latitude: focus.center.latitude, longitude: focus.center.longitude),
                 fromDistance: zoom ? fitting : max(fitting, map.camera.centerCoordinateDistance),
@@ -257,8 +264,28 @@ struct GlobeView: NSViewRepresentable {
             }
             if let mark = annotation as? MarkAnnotation {
                 let view = MKAnnotationView(annotation: mark, reuseIdentifier: nil)
-                if mark.mark.kind == .waypoint {
-                    let image = Self.waypointImage(mark.mark.label)
+                if mark.mark.kind == .runway {
+                    view.isHidden = mapView.camera.centerCoordinateDistance >= Self.runwaysBelow
+                    view.image = Self.runwayImage(mark.mark.label)
+                    view.displayPriority = .defaultHigh
+                    view.zPriority = .min
+                    return view
+                }
+                if mark.mark.kind == .stand || mark.mark.kind == .assignedStand {
+                    let assigned = mark.mark.kind == .assignedStand
+                    view.isHidden = mapView.camera.centerCoordinateDistance >= Self.standsBelow
+                    let image = Self.standImage(mark.mark.label, assigned: assigned)
+                    view.image = image
+                    view.centerOffset = CGPoint(x: (image.size.width - (assigned ? 9 : 5)) / 2, y: 0)
+                    // Hundreds at a large airport: they give way when crowded,
+                    // the plan's own last.
+                    view.displayPriority = assigned ? .defaultHigh : .defaultLow
+                    // Above the map's labels, under the aircraft.
+                    view.zPriority = assigned ? MKAnnotationViewZPriority(rawValue: 400) : .min
+                    return view
+                }
+                if mark.mark.kind == .waypoint || mark.mark.kind == .filedWaypoint {
+                    let image = Self.waypointImage(mark.mark.label, color: mark.mark.kind == .waypoint ? .systemPurple : .systemGray)
                     view.image = image
                     view.centerOffset = CGPoint(x: (image.size.width - 7) / 2, y: 0)
                     view.displayPriority = .defaultHigh
@@ -300,9 +327,10 @@ struct GlobeView: NSViewRepresentable {
             if overlay is AuroraOverlay { return AuroraRenderer(overlay: overlay) }
             guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let renderer = MKPolylineRenderer(polyline: line)
-            if line.title == Self.planTitle {
-                renderer.strokeColor = NSColor.systemPurple.withAlphaComponent(0.9)
-                renderer.lineWidth = 2
+            if line.title == Self.planTitle || line.title == Self.filedPlanTitle {
+                let filed = line.title == Self.filedPlanTitle
+                renderer.strokeColor = (filed ? NSColor.systemGray : NSColor.systemPurple).withAlphaComponent(filed ? 0.7 : 0.9)
+                renderer.lineWidth = filed ? 1.5 : 2
                 renderer.lineDashPattern = [6, 4]
                 return renderer
             }
@@ -360,6 +388,31 @@ struct GlobeView: NSViewRepresentable {
 
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
             refreshIcons(on: mapView)
+            refreshAirportLabels(on: mapView)
+        }
+
+        /// Stands appear close to the ground only, runway numbers a little
+        /// higher: camera distances, in metres.
+        static let standsBelow: CLLocationDistance = 8_000
+        static let runwaysBelow: CLLocationDistance = 60_000
+        var showsStands: Bool?
+        var showsRunways: Bool?
+
+        /// Shows or hides the stands and runway numbers when the camera
+        /// crosses their distance.
+        func refreshAirportLabels(on map: MKMapView) {
+            let distance = map.camera.centerCoordinateDistance
+            let stands = distance < Self.standsBelow, runways = distance < Self.runwaysBelow
+            guard stands != showsStands || runways != showsRunways else { return }
+            showsStands = stands
+            showsRunways = runways
+            for annotation in markAnnotations.values {
+                switch annotation.mark.kind {
+                case .stand, .assignedStand: map.view(for: annotation)?.isHidden = !stands
+                case .runway: map.view(for: annotation)?.isHidden = !runways
+                default: continue
+                }
+            }
         }
 
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {

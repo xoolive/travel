@@ -99,22 +99,29 @@ extension GlobeView.Coordinator {
 
     static let planTitle = "plan"
 
-    func syncPlans(_ plans: [[LatLon]], on map: MKMapView) {
-        let signature = plans.flatMap { [Double($0.count)] + $0.flatMap { [$0.latitude, $0.longitude] } }
+    /// Filed SIDs and STARs replaced by B2B's.
+    static let filedPlanTitle = "plan-filed"
+
+    func syncPlans(_ plans: [[LatLon]], replaced: [[LatLon]], on map: MKMapView) {
+        let signature = (plans + [[]] + replaced).flatMap { [Double($0.count)] + $0.flatMap { [$0.latitude, $0.longitude] } }
         guard signature != planSignature else { return }
         planSignature = signature
         map.removeOverlays(planLines)
-        planLines = plans.filter { $0.count >= 2 }.map { points in
-            let coordinates = points.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-            let line = MKGeodesicPolyline(coordinates: coordinates, count: coordinates.count)
-            line.title = Self.planTitle
-            return line
+        func lines(_ routes: [[LatLon]], _ title: String) -> [MKPolyline] {
+            routes.filter { $0.count >= 2 }.map { points in
+                let coordinates = points.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+                let line = MKGeodesicPolyline(coordinates: coordinates, count: coordinates.count)
+                line.title = title
+                return line
+            }
         }
+        // The replaced ones first: the current route is drawn over them.
+        planLines = lines(replaced, Self.filedPlanTitle) + lines(plans, Self.planTitle)
         map.addOverlays(planLines, level: .aboveLabels)
     }
 
     /// A small dot with the waypoint's name beside it.
-    static func waypointImage(_ name: String) -> NSImage {
+    static func waypointImage(_ name: String, color: NSColor = .systemPurple) -> NSImage {
         let text = NSAttributedString(string: name, attributes: [
             .font: NSFont.monospacedSystemFont(ofSize: 9.5, weight: .semibold), .foregroundColor: NSColor.white,
             .strokeColor: NSColor.black.withAlphaComponent(0.7), .strokeWidth: -3.0,
@@ -124,7 +131,7 @@ extension GlobeView.Coordinator {
         let height = max(dot, ceil(text.size().height))
         return NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
             let circle = NSRect(x: 0, y: (rect.height - dot) / 2, width: dot, height: dot)
-            NSColor.systemPurple.setFill()
+            color.setFill()
             NSBezierPath(ovalIn: circle).fill()
             NSColor.white.setStroke()
             NSBezierPath(ovalIn: circle.insetBy(dx: 0.5, dy: 0.5)).stroke()
@@ -189,6 +196,45 @@ extension GlobeView.Coordinator {
         }
     }
 
+    /// A runway designator, as painted on the runway: white on a dark box.
+    static func runwayImage(_ name: String) -> NSImage {
+        let text = NSAttributedString(string: name, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .bold), .foregroundColor: NSColor.white,
+        ])
+        let size = NSSize(width: ceil(text.size().width) + 12, height: ceil(text.size().height) + 6)
+        return NSImage(size: size, flipped: false) { rect in
+            let box = NSBezierPath(roundedRect: rect.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
+            NSColor.black.withAlphaComponent(0.75).setFill()
+            box.fill()
+            NSColor.white.withAlphaComponent(0.8).setStroke()
+            box.stroke()
+            text.draw(at: NSPoint(x: 6, y: 3))
+            return true
+        }
+    }
+
+    /// A stand: a small square with its reference; the one a plan gives
+    /// is larger, in yellow.
+    static func standImage(_ name: String, assigned: Bool) -> NSImage {
+        let color: NSColor = assigned ? .systemYellow : NSColor.white.withAlphaComponent(0.7)
+        let text = NSAttributedString(string: name, attributes: [
+            .font: NSFont.monospacedSystemFont(ofSize: assigned ? 13 : 11, weight: assigned ? .bold : .medium),
+            .foregroundColor: color,
+            .strokeColor: NSColor.black.withAlphaComponent(0.8), .strokeWidth: -3.0,
+        ])
+        let dot: CGFloat = assigned ? 9 : 5
+        let gap: CGFloat = 5
+        let width = dot + gap + ceil(text.size().width) + 4
+        let height = max(dot, ceil(text.size().height)) + 4
+        return NSImage(size: NSSize(width: width, height: height), flipped: false) { rect in
+            let square = NSRect(x: 0, y: (rect.height - dot) / 2, width: dot, height: dot)
+            color.setFill()
+            NSBezierPath(rect: square).fill()
+            text.draw(at: NSPoint(x: dot + gap, y: (rect.height - text.size().height) / 2))
+            return true
+        }
+    }
+
     static let radarColor = NSColor.systemTeal
 
     /// A small antenna badge with the station's code beside it.
@@ -225,6 +271,9 @@ extension GlobeView.Coordinator {
         case .resolution: .systemRed
         case .groundStation: .systemGray
         case .waypoint: .systemPurple
+        case .filedWaypoint: .systemGray
+        case .runway, .stand: .systemGray
+        case .assignedStand: .systemYellow
         }
         let symbol = kind == .resolution ? "exclamationmark.triangle.fill" : "envelope.fill"
         let configuration = NSImage.SymbolConfiguration(pointSize: 9, weight: .bold)

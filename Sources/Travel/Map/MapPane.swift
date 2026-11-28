@@ -10,12 +10,13 @@ struct MapPane: View {
             entities: state.entities,
             selectedID: state.selectedID,
             track: state.selectedTrack,
-            marks: state.stationMarks + state.selectedMarks + planMarks,
+            marks: state.layoutMarks + state.stationMarks + state.selectedMarks + planMarks,
             radars: state.radarMarks,
             highlighted: state.highlighted,
             mineID: state.mineID,
             route: state.mineRoute,
-            plans: Array(state.planRoutes.values).map { $0.map(\.position) },
+            plans: state.planRoutes.values.map { $0.points.map(\.position) },
+            replacedPlans: state.planRoutes.values.flatMap { $0.replaced.map { $0.map(\.position) } },
             mineNote: state.mineNote,
             centerline: state.mineAlignment?.ongoing == true ? state.mineCenterline : [],
             aurora: state.showsAurora ? state.aurora : nil,
@@ -30,14 +31,23 @@ struct MapPane: View {
 
     /// Waypoint names of the dropped flight plans (airports aside).
     private var planMarks: [TrackMark] {
-        state.planRoutes.flatMap { id, points in
-            points.dropFirst().dropLast().enumerated().map { n, point in
+        state.planRoutes.flatMap { id, route in
+            route.points.dropFirst().dropLast().enumerated().map { n, point in
                 TrackMark(id: "p\(id)\(n)", kind: .waypoint, position: point.position, label: point.name)
+            }
+            // The filed SID or STAR that B2B replaced, in gray; their airports aside.
+            + route.replaced.enumerated().flatMap { k, points in
+                points.filter { $0.name != route.points.first?.name && $0.name != route.points.last?.name }
+                    .filter { point in !route.points.contains { $0.name == point.name } }
+                    .enumerated().map { n, point in
+                        TrackMark(id: "f\(id)\(k)-\(n)", kind: .filedWaypoint, position: point.position, label: point.name)
+                    }
             }
         }
     }
 
     private var focus: MapFocus? {
+        if let requested = state.requestedFocus { return requested }
         guard let dataset = state.dataset, dataset.hasPositions else { return nil }
         return MapFocus(id: dataset.id, center: dataset.center, extent: dataset.extent)
     }
@@ -56,15 +66,6 @@ struct StatusOverlay: View {
             panel {
                 Text(error).font(.headline)
                 Button("Dismiss") { state.loadError = nil }
-            }
-        } else if state.dataset == nil {
-            panel {
-                Image(systemName: "square.and.arrow.down").font(.largeTitle)
-                Text("Drop a recording here").font(.title2.weight(.semibold))
-                Label("Live sources and recordings are in the sources panel", systemImage: "sidebar.left")
-                    .foregroundStyle(.secondary)
-                Text("jet1090 and ship162 · .jsonl, .jsonl.zst or .jsonl.7z").foregroundStyle(.secondary)
-                Button("Open…") { chooseFiles(for: state) }
             }
         }
     }

@@ -21,14 +21,27 @@ struct EntityTable: View {
     @Bindable var state: AppState
     /// The table never grows beyond this.
     var maxHeight: CGFloat = .infinity
-    @State private var kind: Kind = .aircraft
+    @State private var tab: Tab = .aircraft
+
+    /// Aircraft heard here, aircraft with datalink messages (received or
+    /// relayed by Airframes.io), ships.
+    private enum Tab: Hashable { case aircraft, datalink, ships }
     /// Busiest targets first.
     @State private var order = [KeyPathComparator(\Entity.count, order: .reverse)]
     @State private var search = ""
+    /// Also list aircraft only interrogated (TCAS targets), never heard.
+    @AppStorage("tableShowsInterrogated") private var showsInterrogated = false
 
     private var rows: [Entity] {
         state.entities
-            .filter { $0.kind == kind }
+            .filter { entity in
+                switch tab {
+                case .aircraft: entity.kind == .aircraft && !entity.relayedOnly && (showsInterrogated || !entity.interrogatedOnly)
+                // The user's own flight always, even before its first message.
+                case .datalink: entity.kind == .aircraft && !entity.interrogatedOnly && (entity.datalinkCount > 0 || entity.id == state.mineID)
+                case .ships: entity.kind == .ship
+                }
+            }
             .filter {
                 search.isEmpty
                     || $0.nameKey.localizedCaseInsensitiveContains(search)
@@ -40,9 +53,10 @@ struct EntityTable: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("Kind", selection: $kind) {
-                    Text("Aircraft").tag(Kind.aircraft)
-                    Text("Ships").tag(Kind.ship)
+                Picker("Kind", selection: $tab) {
+                    Text("Aircraft").tag(Tab.aircraft)
+                    Text("Datalink").tag(Tab.datalink)
+                    Text("Ships").tag(Tab.ships)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -51,19 +65,30 @@ struct EntityTable: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 Spacer()
+                if tab == .aircraft {
+                    Toggle("TCAS targets", isOn: $showsInterrogated)
+                        .toggleStyle(.checkbox)
+                        .help("Also list aircraft only interrogated on 1030 MHz (by our TCAS or a radar), never heard: no position")
+                }
                 TextField("Filter", text: $search)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 200)
             }
             .padding(8)
 
-            if kind == .aircraft {
+            switch tab {
+            case .aircraft:
                 Table(rows, selection: $state.selectedID, sortOrder: $order) {
                     aircraftIdentity
                     aircraftMotion
                     activity
                 }
-            } else {
+            case .datalink:
+                Table(rows, selection: $state.selectedID, sortOrder: $order) {
+                    datalinkColumns
+                    datalinkMessages
+                }
+            case .ships:
                 Table(rows, selection: $state.selectedID, sortOrder: $order) {
                     shipColumns
                     activity
@@ -76,7 +101,7 @@ struct EntityTable: View {
         .frame(height: min(maxHeight, Self.chrome + CGFloat(Self.visibleRows) * Self.rowHeight))
         .onChange(of: state.dataset?.id, initial: true) {
             guard let dataset = state.dataset, !dataset.isLive else { return }
-            kind = dataset.count(of: .aircraft) == 0 ? .ship : .aircraft
+            tab = dataset.count(of: .aircraft) == 0 ? .ships : dataset.hasReceivedAircraft ? .aircraft : .datalink
         }
     }
 
@@ -89,13 +114,19 @@ struct EntityTable: View {
 
     @TableColumnBuilder<Entity, KeyPathComparator<Entity>>
     private var aircraftIdentity: some TableColumnContent<Entity, KeyPathComparator<Entity>> {
-        TableColumn("icao24", value: \Entity.id) { Text($0.id) }
+        TableColumn("icao24", value: \Entity.id) { entity in
+            Text(entity.id)
+                .foregroundStyle(entity.interrogatedOnly ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+        }
             .width(min: 40, ideal: 64)
         TableColumn("", value: \Entity.flagKey) { Text($0.info.flag ?? "") }
             .width(22)
         TableColumn("tail", value: \Entity.registrationKey) { Text($0.registrationKey) }
             .width(min: 40, ideal: 70)
-        TableColumn("callsign", value: \Entity.nameKey) { Text($0.nameKey) }
+        TableColumn("callsign", value: \Entity.nameKey) { entity in
+            Text(entity.interrogatedOnly ? "(interrogated)" : entity.nameKey)
+                .foregroundStyle(entity.interrogatedOnly ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+        }
         TableColumn("type", value: \Entity.typecodeKey) { Text($0.typecodeKey) }
             .width(min: 40, ideal: 48)
         TableColumn("sqwk", value: \Entity.squawkKey) { Text($0.squawkKey) }
@@ -119,6 +150,42 @@ struct EntityTable: View {
         number("hdg", .heading)
         number("roll", .roll, "%.1f")
         number("nac", .nacp)
+    }
+
+    @TableColumnBuilder<Entity, KeyPathComparator<Entity>>
+    private var datalinkColumns: some TableColumnContent<Entity, KeyPathComparator<Entity>> {
+        TableColumn("icao24", value: \Entity.id) { entity in
+            Text(entity.id == state.mineID ? "\(entity.id) ★" : entity.id)
+        }
+        .width(min: 40, ideal: 72)
+        TableColumn("", value: \Entity.flagKey) { Text($0.info.flag ?? "") }
+            .width(22)
+        TableColumn("tail", value: \Entity.registrationKey) { Text($0.registrationKey) }
+            .width(min: 40, ideal: 70)
+        TableColumn("callsign", value: \Entity.nameKey) { Text($0.nameKey) }
+            .width(min: 40, ideal: 70)
+        TableColumn("type", value: \Entity.typecodeKey) { Text($0.typecodeKey) }
+            .width(min: 40, ideal: 48)
+    }
+
+    @TableColumnBuilder<Entity, KeyPathComparator<Entity>>
+    private var datalinkMessages: some TableColumnContent<Entity, KeyPathComparator<Entity>> {
+        TableColumn("source", value: \Entity.datalinkSourceKey) { Text($0.datalinkSourceKey) }
+            .width(min: 40, ideal: 80)
+        TableColumn("msgs", value: \Entity.datalinkCount) { Text("\($0.datalinkCount)") }
+            .width(min: 40, ideal: 48)
+        TableColumn("dir", value: \Entity.datalinkDirectionKey) { Text($0.datalinkDirectionKey) }
+            .width(min: 30, ideal: 36)
+        TableColumn("last message", value: \Entity.datalinkSummaryKey) { Text($0.datalinkSummaryKey) }
+            .width(min: 120, ideal: 260)
+        TableColumn("ago", value: \Entity.datalinkTimeKey) { entity in
+            Text(entity.lastDatalink.map { "\(Int(max(0, state.currentTime - $0.t)))s" } ?? "")
+        }
+        .width(min: 40, ideal: 56)
+        TableColumn("lat", value: \Entity.latitudeKey) { Text($0.latitude.map { String(format: "%.2f", $0) } ?? "") }
+            .width(min: 40, ideal: 60)
+        TableColumn("lon", value: \Entity.longitudeKey) { Text($0.longitude.map { String(format: "%.2f", $0) } ?? "") }
+            .width(min: 40, ideal: 66)
     }
 
     @TableColumnBuilder<Entity, KeyPathComparator<Entity>>

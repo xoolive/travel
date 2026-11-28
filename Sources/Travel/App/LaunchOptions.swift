@@ -31,7 +31,10 @@ extension ContentView {
             .map { URL(fileURLWithPath: $0) }
             .filter { RecordingLoader.isSupported($0) || FlightPlan.isPlan($0) }
             .filter { url in !backfill.contains { $0.path == url.path } }
-        if !urls.isEmpty, !Self.launchOptionsApplied { state.add(urls) }
+        if !urls.isEmpty, !Self.launchOptionsApplied {
+            state.add(urls)
+            if urls.contains(where: RecordingLoader.isSupported) { showSources = false }
+        }
         // A reopened window must not replay the launch options.
         guard !Self.launchOptionsApplied else { return }
         Self.launchOptionsApplied = true
@@ -61,8 +64,14 @@ extension ContentView {
             let url = URL(fileURLWithPath: (options[i + 1] as NSString).expandingTildeInPath)
             if let plan = FlightPlan.load(url) {
                 let started = Date()
-                let points = await Task.detached { plan.waypoints() }.value
+                let route = await Task.detached { plan.resolved() }.value
+                let points = route.points
                 print("\(plan.callsign) \(plan.departure)-\(plan.destination): \(points.count) points in \(Int(Date().timeIntervalSince(started))) s")
+                if let sid = route.filedSID { print("SID \(plan.times.sid ?? "") replaces filed \(sid)") }
+                if let star = route.filedSTAR { print("STAR \(plan.times.star ?? "") replaces filed \(star)") }
+                for (n, replaced) in route.replaced.enumerated() {
+                    print("replaced \(n): " + replaced.map(\.name).joined(separator: " "))
+                }
                 for point in points {
                     print(String(format: "%@\t%.5f\t%.5f%@", point.name, point.position.latitude, point.position.longitude, point.source == .airac ? "" : "\t\(point.source.rawValue)"))
                 }
@@ -76,10 +85,25 @@ extension ContentView {
             let flights = await Task.detached { Flighty.ownFlights() }.value
             print("\(flights.count) own flights read from Flighty")
             if !options.contains("--time") {
-                for flight in flights.suffix(3) {
+                let now = Date().timeIntervalSince1970
+                let around = flights.filter { $0.departure <= now + AppState.upcomingHorizon && $0.arrival >= now - AppState.upcomingHorizon }
+                for flight in around.sorted(by: { $0.departure < $1.departure }) {
                     print(flight.number, flight.origin, flight.destination, flight.tail ?? "-",
                           flight.tail.flatMap { state.database.address(ofRegistration: $0) } ?? "-")
                 }
+            }
+            fflush(stdout)
+        }
+        // --upcoming: fetch the plans of own flights departing in the next
+        // 12 hours now, and print what happened.
+        if options.contains("--upcoming") {
+            let flights = await state.fetchUpcomingPlans(force: true)
+            print("\(flights.count) own flights departing in the next 12 hours")
+            for flight in flights {
+                let departure = Date(timeIntervalSince1970: flight.departure).formatted(.iso8601)
+                let status = state.planStatus[flight.id]
+                print(flight.number, flight.callsign ?? "-", flight.origin, flight.destination, departure,
+                      status.map { "\($0.phase)" } ?? "-", status?.url?.lastPathComponent ?? "")
             }
             fflush(stdout)
         }
@@ -110,7 +134,10 @@ extension ContentView {
                 await waitForStableLoad()
                 let day = (state.rangeStart / 86400).rounded(.down) * 86400
                 state.isPlaying = false
-                state.seek(to: day + parts[0] * 3600 + parts[1] * 60 + (parts.count > 2 ? parts[2] : 0))
+                var t = day + parts[0] * 3600 + parts[1] * 60 + (parts.count > 2 ? parts[2] : 0)
+                // Before the start: the next day (a recording across midnight).
+                if t < state.rangeStart { t += 86400 }
+                state.seek(to: t)
             }
         }
         // --radar NAME: open the card of the first radar whose site name contains NAME.

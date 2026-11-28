@@ -20,6 +20,18 @@ final class Dataset {
     static let dashedGap = 300.0
     /// A target is kept on the map across position gaps up to this long.
     static let maxBridge = 7200.0
+    /// Two positions implying more than this (m/s, 1,500 km/h) cannot both
+    /// be right: one is stale or wrong (Airframes.io flight tracking can
+    /// give the last position of the previous flight). They are neither
+    /// joined nor interpolated.
+    static let maxSpeed = 1500 / 3.6
+
+    /// Whether going from `a` to `b` is possible for an aircraft.
+    static func plausible(_ a: Position, _ b: Position) -> Bool {
+        let distance = Geo.distance(LatLon(latitude: a.latitude, longitude: a.longitude),
+                                    LatLon(latitude: b.latitude, longitude: b.longitude))
+        return distance < 20_000 || distance <= maxSpeed * max(b.t - a.t, 1)
+    }
     /// Reported values are shown this long after they were received.
     static let valueTimeout = 300.0
     /// How long an aircraft located only by datalink reports stays shown.
@@ -71,6 +83,11 @@ final class Dataset {
         Geo.distance(LatLon(latitude: south, longitude: west), LatLon(latitude: north, longitude: east))
     }
 
+    /// Whether some aircraft was heard here, not only relayed by Airframes.io.
+    var hasReceivedAircraft: Bool {
+        series.contains { $0.kind == .aircraft && !$0.activity.isEmpty && !($0.relayedCount > 0 && $0.positions.isEmpty) }
+    }
+
     func count(of kind: Kind) -> Int {
         series.reduce(0) { $0 + ($1.kind == kind && !$1.activity.isEmpty ? 1 : 0) }
     }
@@ -107,7 +124,8 @@ final class Dataset {
         let after = Self.upperBound(positions.count) { positions[$0].t <= t }
         guard after > 0 else { return positions.first.map { LatLon(latitude: $0.latitude, longitude: $0.longitude) } }
         let p = positions[after - 1]
-        guard after < positions.count, positions[after].t - p.t <= Self.maxBridge else {
+        guard after < positions.count, positions[after].t - p.t <= Self.maxBridge,
+              Self.plausible(p, positions[after]) else {
             return LatLon(latitude: p.latitude, longitude: p.longitude)
         }
         return Self.interpolate(p, positions[after], at: t)
@@ -382,7 +400,9 @@ final class Dataset {
         var previous: Position?
         for run in simplifiedRuns(id, positions) {
             guard let first = run.first, first.t <= t else { break }
-            if let previous { segments.append(TrackSegment(points: [point(previous), point(first)], isGap: true)) }
+            if let previous, Self.plausible(previous, first) {
+                segments.append(TrackSegment(points: [point(previous), point(first)], isGap: true))
+            }
             let shown = Self.upperBound(run.count) { run[$0].t <= t }
             segments.append(TrackSegment(points: run[..<shown].map(point), isGap: false))
             guard shown == run.count else { break }
@@ -397,7 +417,7 @@ final class Dataset {
         if count < positions.count, t > last.t {
             let next = positions[count]
             let gap = next.t - last.t
-            if gap <= Self.maxBridge {
+            if gap <= Self.maxBridge, Self.plausible(last, next) {
                 let here = Self.interpolate(last, next, at: t)
                 let now = TrackPoint(timestamp: t, latitude: here.latitude, longitude: here.longitude)
                 if gap > Self.dashedGap {
@@ -483,7 +503,7 @@ final class Dataset {
         var start = cache.cursor
         var i = start + 1
         while i < n {
-            if positions[i].t - positions[i - 1].t > Self.dashedGap {
+            if positions[i].t - positions[i - 1].t > Self.dashedGap || !Self.plausible(positions[i - 1], positions[i]) {
                 add(Self.prepare(positions, start..<i))
                 cache.closed.append(cache.open)
                 cache.open = []
@@ -642,7 +662,46 @@ final class Dataset {
         )
     }
 
+    /// Interrogations within this window, at least `interrogatedMinimum` of
+    /// them, make an aircraft that is never heard a detected target.
+    static let interrogatedWindow = 60.0
+    static let interrogatedMinimum = 3
+
     private func entity(of item: Series, at t: Double) -> Entity? {
+        received(item, at: t) ?? interrogated(item, at: t)
+    }
+
+    /// An aircraft only interrogated (by our aircraft's TCAS, or a radar),
+    /// with no reply heard: detected, not placed. Extended length messages
+    /// (UF 24) are left out: their addresses are often wrong.
+    private func interrogated(_ item: Series, at t: Double) -> Entity? {
+        guard item.kind == .aircraft, !item.uplinks.isEmpty else { return nil }
+        let uplinks = item.uplinks
+        let upTo = Self.upperBound(uplinks.count) { uplinks[$0].t <= t }
+        guard upTo > 0 else { return nil }
+        var recent = 0
+        for k in stride(from: upTo - 1, through: 0, by: -1) {
+            guard t - uplinks[k].t <= Self.interrogatedWindow else { break }
+            if uplinks[k].origin != .elm { recent += 1 }
+        }
+        guard recent >= Self.interrogatedMinimum else { return nil }
+        return Entity(
+            id: item.id,
+            kind: item.kind,
+            name: item.name,
+            info: item.info,
+            latitude: nil,
+            longitude: nil,
+            values: [Double](repeating: .nan, count: Channel.allCases.count),
+            count: upTo,
+            firstSeen: uplinks[0].t,
+            lastSeen: uplinks[upTo - 1].t,
+            interrogatedOnly: true
+        )
+    }
+
+    /// A target heard here (or relayed): replies, squitters, datalink.
+    private func received(_ item: Series, at t: Double) -> Entity? {
         // Datalink position reports, such as ADS-C, come every 10 to 30 minutes.
         let timeout = item.positions.isEmpty && !item.reported.isEmpty ? Self.reportTimeout : item.kind.timeout
         guard let first = item.activity.first, first <= t else { return nil }
@@ -659,7 +718,7 @@ final class Dataset {
         var derivedTrack = Double.nan
         if after > 0 {
             let p = positions[after - 1]
-            if after < positions.count, positions[after].t - p.t <= Self.maxBridge {
+            if after < positions.count, positions[after].t - p.t <= Self.maxBridge, Self.plausible(p, positions[after]) {
                 let q = positions[after]
                 let here = Self.interpolate(p, q, at: t)
                 latitude = here.latitude
@@ -686,6 +745,7 @@ final class Dataset {
             values[Channel.track.rawValue] = derivedTrack
         }
 
+        let messages = Self.upperBound(item.datalink.count) { item.datalink[$0].t <= t }
         return Entity(
             id: item.id,
             kind: item.kind,
@@ -696,7 +756,11 @@ final class Dataset {
             values: values,
             count: heard,
             firstSeen: first,
-            lastSeen: item.activity[heard - 1]
+            lastSeen: item.activity[heard - 1],
+            relayed: item.relayedCount > 0,
+            relayedOnly: item.relayedCount > 0 && item.positions.isEmpty,
+            datalinkCount: messages,
+            lastDatalink: messages > 0 ? item.datalink[messages - 1] : nil
         )
     }
 

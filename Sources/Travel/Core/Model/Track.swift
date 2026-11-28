@@ -31,6 +31,13 @@ struct TrackMark: Sendable, Equatable, Identifiable {
         case groundStation
         /// A waypoint of a dropped flight plan.
         case waypoint
+        /// A waypoint of a filed SID or STAR that B2B replaced.
+        case filedWaypoint
+        /// A runway designator at its threshold (OSM).
+        case runway
+        /// A stand (OSM), and the one a loaded plan gives.
+        case stand
+        case assignedStand
     }
 
     var id: String

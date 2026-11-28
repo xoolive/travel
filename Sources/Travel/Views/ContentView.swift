@@ -26,8 +26,8 @@ struct ContentView: View {
     @Bindable var state: AppState
     @State private var style: GlobeStyle = .standard
     @State var showTable = false
-    /// The sources panel is shown on request only.
-    @State private var showSources = false
+    /// The sources panel: open at launch, unless recordings are opened with it.
+    @State var showSources = true
     @State private var isDropTarget = false
     @State var zoomRequest = 0
     @State private var headerHovered = false
@@ -118,16 +118,17 @@ struct ContentView: View {
 
     /// The side panel exists for a selected target, or when sources are asked for.
     private var panelVisible: Bool {
-        showSources || state.selectedID != nil
+        showSources || state.selectedID != nil || state.selectedFlightID != nil || state.selectedPlanID != nil
     }
 
     private var auroraHelp: String {
         guard state.showsAurora else { return "Show the aurora forecast (NOAA SWPC OVATION)" }
         guard let grid = state.aurora else { return "Aurora forecast: none saved near the displayed time" }
-        let format = Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute()
+        let format = Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
         let valid = Date(timeIntervalSince1970: grid.forecast).formatted(format)
         let observed = Date(timeIntervalSince1970: grid.observation).formatted(format)
-        return "Aurora forecast for \(valid)Z (observed \(observed)Z), NOAA SWPC OVATION"
+        return "Aurora forecast for \(valid)Z (observed \(observed)Z), NOAA SWPC OVATION.\n"
+            + "Probability of seeing an aurora: shaded from 10 % (faint green), yellow towards 30–40 %, red from 50 %."
     }
 
     private var controls: some View {

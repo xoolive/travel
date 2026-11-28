@@ -13,8 +13,9 @@ final class AuroraOverlay: NSObject, MKOverlay {
 
     static let columns = 1440
     static let rows = 2048
-    /// Probabilities fade in between these (percent).
-    static let fade: ClosedRange<Double> = 2...6
+    /// Probabilities fade in between these (percent): under about 10 %
+    /// OVATION means a faint glow at best.
+    static let fade: ClosedRange<Double> = 8...12
     /// OVATION files carry a spurious row at the equator: aurora is not
     /// modelled this far from the poles.
     static let minimumLatitude = 30.0
@@ -68,13 +69,14 @@ final class AuroraOverlay: NSObject, MKOverlay {
         )
     }
 
-    /// Faint green at a few percent, yellow at 25 %, red from 50 %; fading
-    /// in over `fade`.
+    /// Faint green up to about 25 %, yellow towards 30–40 %, red from 50 %;
+    /// fading in over `fade`.
     static func color(_ p: Double) -> (Double, Double, Double, Double) {
-        let q = min(p, 60) / 60
-        let hue = 0.33 * (1 - min(1, q * 1.2))
+        // 0 at 10 %, 1 at 50 % and more.
+        let q = min(1, max(0, (p - 10) / 40))
+        let hue = 0.33 * (1 - q)
         let fadeIn = min(1, max(0, (p - fade.lowerBound) / (fade.upperBound - fade.lowerBound)))
-        let alpha = (0.18 + 0.47 * q) * fadeIn
+        let alpha = (0.12 + 0.5 * q) * fadeIn
         let color = NSColor(hue: hue, saturation: 0.9, brightness: 0.95, alpha: 1).usingColorSpace(.deviceRGB)!
         return (color.redComponent, color.greenComponent, color.blueComponent, alpha)
     }

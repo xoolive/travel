@@ -16,7 +16,7 @@ struct TravelApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Open Recording…") { chooseFiles(for: delegate.state) }
+                Button("Open…") { chooseFiles(for: delegate.state) }
                     .keyboardShortcut("o")
                 Divider()
                 Menu("Aircraft Database") {

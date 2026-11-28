@@ -90,6 +90,8 @@ struct Series: Sendable {
     /// Coarse positions reported along with datalink messages (Airframes.io
     /// flight tracking, about 0.1°), kept apart from received positions.
     var reported: [Position] = []
+    /// Messages relayed by Airframes.io (not received here).
+    var relayedCount = 0
     /// Ground stations heard, on the series `Series.groundStations` only.
     var stations: [StationReport] = []
 
@@ -120,6 +122,7 @@ struct Series: Sendable {
         join(&datalink, other.datalink, \.t)
         join(&replies, other.replies, \.t)
         join(&reported, other.reported, \.t)
+        relayedCount += other.relayedCount
         join(&stations, other.stations, \.t)
         name = other.name ?? name
         info.merge(other.info)
@@ -188,6 +191,17 @@ struct Entity: Identifiable, Sendable, Equatable {
     var count: Int
     var firstSeen: Double
     var lastSeen: Double
+    /// Has messages relayed by Airframes.io.
+    var relayed = false
+    /// Placed only by Airframes.io's coarse positions: nothing received here
+    /// gave its position.
+    var relayedOnly = false
+    /// Known only from interrogations addressed to it (TCAS, radar): never
+    /// heard, no position. `count` is then the number of interrogations.
+    var interrogatedOnly = false
+    /// Datalink messages so far (received or relayed), and the latest one.
+    var datalinkCount = 0
+    var lastDatalink: DatalinkMessage?
 
     subscript(channel: Channel) -> Double? {
         let value = values[channel.rawValue]
@@ -205,6 +219,15 @@ extension Entity {
     }
 
     var nameKey: String { name ?? "" }
+    /// Where the datalink messages come from: received here, relayed, both.
+    var datalinkSourceKey: String {
+        guard datalinkCount > 0 else { return "" }
+        if relayedOnly { return "airframes" }
+        return relayed ? "here + airframes" : "here"
+    }
+    var datalinkDirectionKey: String { lastDatalink.map { $0.fromAircraft ? "↓" : "↑" } ?? "" }
+    var datalinkSummaryKey: String { lastDatalink?.summary ?? "" }
+    var datalinkTimeKey: Double { lastDatalink?.t ?? -.infinity }
     var squawkKey: String { info.squawk ?? "" }
     var registrationKey: String { info.registration ?? "" }
     var typecodeKey: String { info.typecode ?? "" }

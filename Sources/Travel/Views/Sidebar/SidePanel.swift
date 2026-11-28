@@ -10,6 +10,11 @@ struct SidePanel: View {
             Color.clear.frame(height: 10)
             if let id = state.selectedID {
                 TargetDetail(state: state, id: id)
+            } else if let flight = state.listedFlights.first(where: { $0.id == state.selectedFlightID })
+                        ?? state.ownFlights.first(where: { $0.id == state.selectedFlightID }) {
+                FlightDetail(state: state, flight: flight)
+            } else if let plan = state.flightPlans.first(where: { $0.id == state.selectedPlanID }) {
+                PlanDetail(state: state, plan: plan)
             } else {
                 HStack {
                     Text("Sources")
@@ -46,10 +51,25 @@ struct CloseButton: View {
 struct SourceList: View {
     @Bindable var state: AppState
     @State private var draft: LiveSource?
+    @AppStorage("sidebar.live.expanded") private var liveExpanded = true
+    @AppStorage("sidebar.recordings.expanded") private var recordingsExpanded = true
 
     var body: some View {
         List(selection: $state.selection) {
+            FlightsSection(state: state)
+
             Section {
+                SidebarHeader(title: "Live", expanded: $liveExpanded) {
+                    Button {
+                        draft = LiveSource.template
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Add a live source")
+                }
+            
+                if liveExpanded {
                 ForEach(state.liveSources) { source in
                     LiveRow(state: state, source: source) { draft = source }
                         .tag(AppState.tag(source))
@@ -59,21 +79,13 @@ struct SourceList: View {
                         .font(.callout)
                         .foregroundStyle(.secondary)
                 }
-            } header: {
-                HStack {
-                    Text("Live")
-                    Spacer()
-                    Button {
-                        draft = LiveSource.template
-                    } label: {
-                        Image(systemName: "plus")
-                    }
-                    .buttonStyle(.borderless)
-                    .help("Add a live source")
                 }
             }
 
-            Section("Recordings") {
+            Section {
+                SidebarHeader(title: "Recordings", expanded: $recordingsExpanded) { EmptyView() }
+            
+                if recordingsExpanded {
                 ForEach(state.sources) { item in
                     VStack(alignment: .leading, spacing: 1) {
                         Text(item.title)
@@ -93,9 +105,10 @@ struct SourceList: View {
                     }
                 }
                 if state.sources.isEmpty {
-                    Text("Drop recordings here")
+                    Text("No recording")
                         .font(.callout)
                         .foregroundStyle(.secondary)
+                }
                 }
             }
         }
@@ -110,22 +123,56 @@ struct SourceList: View {
             )
         }
         .safeAreaInset(edge: .bottom) {
-            VStack(spacing: 6) {
-                if state.dataset != nil {
-                    Text(summary)
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(.secondary)
-                }
-                Button("Open Recording…") { chooseFiles(for: state) }
-                    .controlSize(.small)
+            if state.dataset != nil {
+                Text(summary)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .padding(12)
             }
-            .padding(12)
         }
     }
 
     private var summary: String {
-        let aircraft = state.entities.reduce(0) { $0 + ($1.kind == .aircraft ? 1 : 0) }
-        let ships = state.entities.count - aircraft
-        return "\(aircraft) aircraft · \(ships) ships"
+        let aircraft = state.entities.reduce(0) { $0 + ($1.kind == .aircraft && !$1.interrogatedOnly ? 1 : 0) }
+        let interrogated = state.entities.reduce(0) { $0 + ($1.interrogatedOnly ? 1 : 0) }
+        let ships = state.entities.reduce(0) { $0 + ($1.kind == .ship ? 1 : 0) }
+        return "\(aircraft) aircraft · \(ships) ships" + (interrogated > 0 ? " · \(interrogated) TCAS targets" : "")
+    }
+}
+
+/// A sidebar section title, as the section's first row: its disclosure
+/// chevron always shown and its buttons at a fixed place, legible on the
+/// panel's material.
+struct SidebarHeader<Trailing: View>: View {
+    let title: String
+    @Binding var expanded: Bool
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 4) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) { expanded.toggle() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.right")
+                        .font(.caption2.weight(.bold))
+                        .rotationEffect(.degrees(expanded ? 90 : 0))
+                        .frame(width: 10)
+                    Text(title)
+                        .font(.callout.weight(.semibold))
+                }
+                .foregroundStyle(.secondary)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(expanded ? "Collapse" : "Expand")
+            Spacer()
+            // A fixed width: the button and its progress indicator take the same place.
+            trailing().frame(width: 18)
+        }
+        // An ordinary row, not a section header: the sidebar gives headers a
+        // disclosure button of its own on hover, which moved this one.
+        .padding(.top, 4)
+        .padding(.trailing, 8)
     }
 }

@@ -90,7 +90,49 @@ final class AppState {
     /// Flight plans dropped by the user (B2B .flight.json).
     private(set) var flightPlans: [FlightPlan] = []
     /// Their routes, placed on the map (in the background: the navaid table is large).
-    private(set) var planRoutes: [String: [Waypoint]] = [:]
+    private(set) var planRoutes: [String: PlanRoute] = [:]
+
+    /// Runway designators and stands of the airports of the loaded plans (OSM).
+    private(set) var airportLayouts: [String: AirportLayout] = [:]
+    @ObservationIgnored private var layoutRequested: Set<String> = []
+    /// Their labels on the map; the stands the plans give are highlighted.
+    private(set) var layoutMarks: [TrackMark] = []
+
+    /// Fetches (or reads from the cache) the layout of the airports of a plan.
+    private func requestLayouts(for plan: FlightPlan) {
+        for icao in [plan.departure, plan.destination] where !layoutRequested.contains(icao) {
+            layoutRequested.insert(icao)
+            Task {
+                guard let layout = await AirportLayout.load(icao) else {
+                    layoutRequested.remove(icao)  // asked again with the next plan
+                    return
+                }
+                airportLayouts[icao] = layout
+                refreshLayoutMarks()
+            }
+        }
+    }
+
+    private func refreshLayoutMarks() {
+        // The stands of the loaded plans, by airport.
+        var assigned: [String: Set<String>] = [:]
+        for plan in flightPlans + planStatus.values.compactMap(\.plan) {
+            if let stand = plan.times.departureStand { assigned[plan.departure, default: []].insert(stand) }
+            if let stand = plan.times.stand { assigned[plan.destination, default: []].insert(stand) }
+        }
+        var marks: [TrackMark] = []
+        for (icao, layout) in airportLayouts {
+            for (n, runway) in layout.runways.enumerated() {
+                marks.append(TrackMark(id: "rwy\(icao)\(n)", kind: .runway, position: runway.position, label: runway.name))
+            }
+            for stand in layout.stands {
+                let highlighted = assigned[icao]?.contains(stand.name) == true
+                marks.append(TrackMark(id: "stand\(icao)\(stand.name)", kind: highlighted ? .assignedStand : .stand,
+                                       position: stand.position, label: stand.name))
+            }
+        }
+        if marks != layoutMarks { layoutMarks = marks }
+    }
 
     /// The flight plan of an aircraft: by address, else by callsign.
     func flightPlan(for id: String, callsign: String?) -> FlightPlan? {
@@ -119,7 +161,7 @@ final class AppState {
         if a.ongoing {
             return "\(flight.number) · aligned on \(a.threshold.airport) \(runway)"
         }
-        let until = Date(timeIntervalSince1970: a.end).formatted(Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute())
+        let until = Date(timeIntervalSince1970: a.end).formatted(Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits))
         return "\(flight.number) · was on \(a.threshold.airport) \(runway) until \(until)"
     }
     /// The extended centreline over the aligned stretch.
@@ -140,6 +182,10 @@ final class AppState {
 
     var selectedID: String? {
         didSet {
+            if selectedID != nil {
+                selectedFlightID = nil
+                selectedPlanID = nil
+            }
             if oldValue != selectedID {
                 refreshTrack()
                 refreshInterrogators()
@@ -198,22 +244,23 @@ final class AppState {
             liveSources = LiveSource.defaults
         }
         reloadOwnFlights()
-        if showsAurora { startAurora() }
+        startUpcomingPlans()
     }
 
     // MARK: Aurora forecast layer
 
-    static let auroraKey = "showsAurora"
-    /// The aurora layer is shown (remembered across launches).
-    var showsAurora = UserDefaults.standard.bool(forKey: AppState.auroraKey) {
+    /// The aurora layer is shown: off at launch, nothing fetched until it
+    /// is turned on.
+    var showsAurora = false {
         didSet {
             guard showsAurora != oldValue else { return }
-            UserDefaults.standard.set(showsAurora, forKey: Self.auroraKey)
             if showsAurora { startAurora() } else { auroraTask?.cancel(); auroraTask = nil }
         }
     }
     /// The forecast for the displayed time, if one was saved near it.
     private(set) var aurora: AuroraGrid?
+    /// Kp and solar wind saved around the displayed time.
+    private(set) var spaceWeather: SpaceWeather?
     @ObservationIgnored private var auroraTask: Task<Void, Never>?
     @ObservationIgnored private var auroraFiles: [(forecast: Double, url: URL)] = []
     @ObservationIgnored private var auroraURL: URL?
@@ -223,16 +270,31 @@ final class AppState {
     private func startAurora() {
         auroraTask?.cancel()
         auroraTask = Task { [weak self] in
+            var pass = 0
             while !Task.isCancelled {
+                // The solar wind files are large (5 MB): every 15 minutes.
+                let solarWind = pass % 3 == 0
+                pass += 1
                 let files = await Task.detached(priority: .utility) { () -> [(forecast: Double, url: URL)] in
                     await Aurora.fetch()
+                    await SpaceWeather.fetch(solarWind: solarWind)
                     return Aurora.saved()
                 }.value
                 guard let self else { return }
                 auroraFiles = files
                 refreshAurora()
+                refreshSpaceWeather()
                 try? await Task.sleep(for: .seconds(300))
             }
+        }
+    }
+
+    /// Reads the saved Kp and solar wind around the displayed time.
+    private func refreshSpaceWeather() {
+        let t = dataset == nil || currentTime == 0 ? Date().timeIntervalSince1970 : currentTime
+        Task {
+            let weather = await Task.detached(priority: .utility) { SpaceWeather.load(around: t) }.value
+            if weather != spaceWeather { spaceWeather = weather }
         }
     }
 
@@ -243,6 +305,7 @@ final class AppState {
         let url = Aurora.nearest(t, in: auroraFiles)
         guard url != auroraURL else { return }
         auroraURL = url
+        refreshSpaceWeather()
         guard let url else {
             aurora = nil
             return
@@ -251,6 +314,291 @@ final class AppState {
             let grid = await Task.detached(priority: .utility) { Aurora.load(url) }.value
             if auroraURL == url { aurora = grid }
         }
+    }
+
+    // MARK: Own flights: their filed plans from B2B
+
+    /// Own flights departing within this many seconds get their plan fetched.
+    static let upcomingHorizon = 12 * 3600.0
+
+    /// Where the B2B plan of one own flight stands.
+    struct PlanStatus: Equatable {
+        enum Phase: Equatable {
+            case fetching
+            case loaded
+            case notFound
+            case indexesNotReady(String)
+            case failed(String)
+        }
+        var phase: Phase
+        /// When the last attempt ended (or started, while fetching).
+        var date: Date
+        var plan: FlightPlan?
+        var url: URL?
+        /// The plan is the copy saved earlier: the database was unavailable.
+        var cached = false
+    }
+
+    /// By `OwnFlight.id`.
+    private(set) var planStatus: [String: PlanStatus] = [:]
+    @ObservationIgnored private var upcomingTask: Task<Void, Never>?
+    @ObservationIgnored private var upcomingAttempt: [String: Date] = [:]
+    /// Where the map should look, asked for from the sidebar (a flight's
+    /// route); cleared when another dataset is shown.
+    private(set) var requestedFocus: MapFocus?
+
+    /// The own flights the sidebar lists: in the air, or departing or
+    /// arrived within 12 hours of now (wall clock), by departure.
+    /// Also, whenever they flew, those whose plan is loaded.
+    var listedFlights: [OwnFlight] {
+        let now = Date().timeIntervalSince1970
+        return ownFlights
+            .filter { ($0.departure <= now + Self.upcomingHorizon && $0.arrival >= now - Self.upcomingHorizon)
+                || loadedPlan(for: $0) != nil }
+            .sorted { $0.departure < $1.departure }
+    }
+
+    /// Loaded plans that are none of the user's flights (in Flighty).
+    var otherPlans: [FlightPlan] {
+        let own = Set(ownFlights.compactMap { loadedPlan(for: $0)?.id })
+        let fetched = Set(planStatus.values.compactMap { $0.plan?.id })
+        return flightPlans.filter { !own.contains($0.id) && !fetched.contains($0.id) }
+    }
+
+    /// A loaded plan whose card is open in the side panel, when its
+    /// aircraft is not shown.
+    var selectedPlanID: String?
+
+    /// Every 15 minutes: re-read Flighty, and for each own flight departing in
+    /// the next 12 hours or in the air, fetch its filed plan with
+    /// atmlab (at most every 30 minutes per flight: the plan may change until
+    /// departure) and show it.
+    private func startUpcomingPlans() {
+        guard ProcessInfo.processInfo.environment["TRAVEL_NO_B2B"] == nil else { return }
+        upcomingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.fetchUpcomingPlans()
+                try? await Task.sleep(for: .seconds(900))
+            }
+        }
+    }
+
+    /// One pass of the loop above (`force`: whatever the last attempt);
+    /// returns the flights it looked at.
+    @discardableResult
+    func fetchUpcomingPlans(force: Bool = false) async -> [OwnFlight] {
+        let flights = await Task.detached(priority: .utility) { Flighty.ownFlights() }.value
+        if flights != ownFlights {
+            ownFlights = flights
+            refreshMine()
+        }
+        let now = Date().timeIntervalSince1970
+        // Departing within 12 hours, or in the air (its plan may still change,
+        // and a Travel restarted in flight needs it again).
+        let upcoming = flights.filter { $0.departure <= now + Self.upcomingHorizon && $0.arrival >= now }
+        for flight in upcoming {
+            if !force, let last = upcomingAttempt[flight.id], Date().timeIntervalSince(last) < 1800 { continue }
+            // The first time, saved files do; then download again: the plan
+            // changes until departure, and during the flight.
+            await fetchPlan(for: flight, refresh: planStatus[flight.id]?.phase == .loaded)
+        }
+        return upcoming
+    }
+
+    /// Plans being downloaded again from the flight plan section, and what
+    /// came of the last attempt, by plan id.
+    private(set) var planRefreshing: Set<String> = []
+    private(set) var planRefreshNote: [String: String] = [:]
+
+    /// Downloads a loaded plan again (any flight with B2B data), and shows
+    /// the new version.
+    func refreshPlan(_ plan: FlightPlan) async {
+        guard !planRefreshing.contains(plan.id) else { return }
+        planRefreshing.insert(plan.id)
+        defer { planRefreshing.remove(plan.id) }
+        let outcome = await B2BFetch.refresh(plan)
+        let format = Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+        let now = Date().formatted(format) + "Z"
+        switch outcome {
+        case .fetched(let url, let cached):
+            planRefreshNote[plan.id] = cached ? "B2B unavailable, saved copy kept · \(now)" : "Updated \(now)"
+            add([url])
+        case .indexesNotReady(let message):
+            planRefreshNote[plan.id] = "Indexes not ready (\(message.replacingOccurrences(of: "Indexes not ready: ", with: "")))"
+        case .notFound:
+            planRefreshNote[plan.id] = "Not found in B2B data · \(now)"
+        case .failed(let message):
+            planRefreshNote[plan.id] = "Failed: \(message)"
+        }
+    }
+
+    /// Fetches one flight's plan now, and shows it; `refresh` downloads it
+    /// again instead of reusing saved files.
+    func fetchPlan(for flight: OwnFlight, refresh: Bool = false) async {
+        guard planStatus[flight.id]?.phase != .fetching else { return }
+        var status = planStatus[flight.id] ?? PlanStatus(phase: .fetching, date: Date())
+        guard B2BFetch.canFetch(flight) else {
+            status.phase = .failed("no ICAO callsign or airports in Flighty")
+            planStatus[flight.id] = status
+            return
+        }
+        upcomingAttempt[flight.id] = Date()
+        status.phase = .fetching
+        status.date = Date()
+        planStatus[flight.id] = status
+        let outcome = await B2BFetch.fetch(flight, refresh: refresh)
+        status.date = Date()
+        switch outcome {
+        case .fetched(let url, let cached):
+            status.phase = .loaded
+            status.url = url
+            status.cached = cached
+            status.plan = FlightPlan.load(url)
+            add([url])
+        case .indexesNotReady(let message):
+            status.phase = .indexesNotReady(message.replacingOccurrences(of: "Indexes not ready: ", with: ""))
+            upcomingAttempt[flight.id] = nil
+        case .notFound:
+            status.phase = .notFound
+        case .failed(let message):
+            status.phase = .failed(message)
+        }
+        planStatus[flight.id] = status
+    }
+
+    /// The aircraft flying this flight, when it is among what is shown:
+    /// by the plan's address, else by registration, else by callsign.
+    func aircraft(of flight: OwnFlight) -> String? {
+        let ids = Set(entities.filter { $0.latitude != nil }.map(\.id))
+        if let address = planStatus[flight.id]?.plan?.address, ids.contains(address) { return address }
+        if let tail = flight.tail ?? planStatus[flight.id]?.plan?.registration,
+           let address = database.address(ofRegistration: tail), ids.contains(address) { return address }
+        if let callsign = flight.callsign {
+            return entities.first { $0.latitude != nil && $0.name?.uppercased() == callsign }?.id
+        }
+        return nil
+    }
+
+    /// Selects the flight's aircraft when it is shown, else frames its route
+    /// (the filed plan's, else origin to destination).
+    /// The own flight whose card is open in the side panel, when its
+    /// aircraft is not shown (not received yet, or no ADS-B).
+    var selectedFlightID: String?
+
+    /// The flight plan of an own flight: the one fetched for it, else a
+    /// loaded plan for the same airports and an EOBT within 3 hours (its
+    /// ATC callsign may differ from the flight number: AFR85KM for AF7406).
+    func plan(for flight: OwnFlight) -> FlightPlan? {
+        planStatus[flight.id]?.plan ?? loadedPlan(for: flight)
+    }
+
+    private static let planTime: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.dateFormat = "yyyy-MM-dd HH:mm"
+        return format
+    }()
+
+    /// Seconds since 1970 of a plan time ("yyyy-MM-dd HH:mm").
+    static func planDate(_ text: String?) -> Double? {
+        text.flatMap { planTime.date(from: String($0.prefix(16))) }?.timeIntervalSince1970
+    }
+
+    /// Among the loaded plans, the one of this flight.
+    private func loadedPlan(for flight: OwnFlight) -> FlightPlan? {
+        flightPlans.last { plan in
+            guard plan.departure == flight.origin, plan.destination == flight.destination,
+                  let eobt = Self.planDate(plan.eobt) else { return false }
+            return abs(eobt - flight.departure) < 3 * 3600
+        }
+    }
+
+    func show(_ flight: OwnFlight) {
+        selectedPlanID = nil
+        if let id = aircraft(of: flight) {
+            selectedFlightID = nil
+            selectedID = id
+            return
+        }
+        selectedID = nil
+        selectedFlightID = flight.id
+        var points = plan(for: flight).flatMap { planRoutes[$0.id] }?.points.map(\.position) ?? []
+        if points.isEmpty, let origin = Airports.position(of: flight.origin) {
+            points = [origin, flight.destinationPosition]
+        }
+        frame(points)
+    }
+
+    /// Selects the plan's aircraft when it is shown, else opens the plan's
+    /// card and frames its route.
+    func show(_ plan: FlightPlan) {
+        selectedFlightID = nil
+        if let address = plan.address, entities.contains(where: { $0.id == address && $0.latitude != nil }) {
+            selectedPlanID = nil
+            selectedID = address
+            return
+        }
+        selectedID = nil
+        selectedPlanID = plan.id
+        var points = planRoutes[plan.id]?.points.map(\.position) ?? []
+        if points.isEmpty, let origin = Airports.position(of: plan.departure), let end = Airports.position(of: plan.destination) {
+            points = [origin, end]
+        }
+        frame(points)
+    }
+
+    /// A flight as Flighty would give it, from its plan alone.
+    static func ownFlight(_ plan: FlightPlan) -> OwnFlight? {
+        let t = plan.times
+        guard let departure = planDate(t.aobt) ?? planDate(plan.eobt),
+              let arrival = planDate(t.inBlock) ?? planDate(t.ata) ?? planDate(t.eta),
+              let end = Airports.position(of: plan.destination) else { return nil }
+        return OwnFlight(number: plan.callsign, origin: plan.departure, destination: plan.destination,
+                         destinationPosition: end, tail: nil, callsign: plan.callsign,
+                         aircraftType: plan.aircraftType, departure: departure, arrival: arrival)
+    }
+
+    /// Zooms on an airport: its runways when OSM gave them, else its position.
+    func focus(airport icao: String) {
+        let ends = airportLayouts[icao]?.runways.map(\.position) ?? []
+        guard let center = ends.isEmpty ? Airports.position(of: icao) : Self.middle(ends) else { return }
+        let extent = 2 * (ends.map { Geo.distance($0, center) }.max() ?? 2_000)
+        requestedFocus = MapFocus(id: UUID(), center: center, extent: extent, frame: true, closest: 3_000)
+    }
+
+    /// Centres the map on a stand, close enough to read its neighbours.
+    func focus(stand: String, at icao: String) {
+        guard let position = airportLayouts[icao]?.stands.first(where: { $0.name == stand })?.position else {
+            focus(airport: icao)
+            return
+        }
+        requestedFocus = MapFocus(id: UUID(), center: position, extent: 300, frame: true, closest: 1_200)
+    }
+
+    /// Mean of the unit vectors: also right across the antimeridian or a pole.
+    private static func middle(_ points: [LatLon]) -> LatLon? {
+        guard !points.isEmpty else { return nil }
+        var x = 0.0, y = 0.0, z = 0.0
+        for p in points {
+            let la = p.latitude * .pi / 180, lo = p.longitude * .pi / 180
+            x += cos(la) * cos(lo); y += cos(la) * sin(lo); z += sin(la)
+        }
+        return LatLon(latitude: atan2(z, (x * x + y * y).squareRoot()) * 180 / .pi, longitude: atan2(y, x) * 180 / .pi)
+    }
+
+    /// Moves the map onto these points.
+    private func frame(_ points: [LatLon]) {
+        guard !points.isEmpty else { return }
+        // Mean of the unit vectors: also right across the antimeridian or a pole.
+        var x = 0.0, y = 0.0, z = 0.0
+        for p in points {
+            let la = p.latitude * .pi / 180, lo = p.longitude * .pi / 180
+            x += cos(la) * cos(lo); y += cos(la) * sin(lo); z += sin(la)
+        }
+        let center = LatLon(latitude: atan2(z, (x * x + y * y).squareRoot()) * 180 / .pi, longitude: atan2(y, x) * 180 / .pi)
+        let extent = 2 * (points.map { Geo.distance($0, center) }.max() ?? 0)
+        requestedFocus = MapFocus(id: UUID(), center: center, extent: extent, frame: true)
     }
 
     /// Reads the user's flights from Flighty in the background.
@@ -322,6 +670,33 @@ final class AppState {
                 break
             }
         }
+        // The flight plan from B2B knows better: the aircraft address, and
+        // the ATC callsign when it is not the flight number (AFR85KM for
+        // AF7406).
+        if id == nil {
+            for candidate in flying {
+                guard let plan = plan(for: candidate) else { continue }
+                if let address = plan.address, entities.contains(where: { $0.id == address && $0.latitude != nil }) {
+                    id = address
+                } else if let entity = entities.first(where: { $0.latitude != nil && $0.name?.uppercased() == plan.callsign }) {
+                    id = entity.id
+                }
+                if id != nil {
+                    flight = candidate
+                    break
+                }
+            }
+        }
+        // No such flight in Flighty: the plan that came with the recording.
+        if id == nil {
+            for plan in flightPlans where recordingPlans.contains(plan.id) {
+                guard let address = plan.address, let candidate = Self.ownFlight(plan), candidate.covers(t),
+                      entities.contains(where: { $0.id == address && $0.latitude != nil }) else { continue }
+                id = address
+                flight = candidate
+                break
+            }
+        }
         if id != mineID { mineID = id }
         if flight != mineFlight { mineFlight = flight }
         let alignment = id.flatMap { id in flight.flatMap { alignment(of: id, flight: $0, at: t) } }
@@ -360,15 +735,23 @@ final class AppState {
 
     /// Adds files to the sidebar and shows them.
     func add(_ urls: [URL]) {
+        // A recording named after a flight (20261120_AA89822045_RJTT_LFPG)
+        // brings its plan when it is beside it, or in the data tree
+        // (rs1090/2026/… and b2b/2026/…): its aircraft is then the user's.
+        let recordings = urls.filter { !FlightPlan.isPlan($0) && RecordingLoader.isSupported($0) }
+        let siblings = recordings.flatMap(Self.siblingPlans).filter { sibling in !urls.contains { $0.path == sibling.path } }
         // Flight plans join whatever is shown, live or recorded.
-        let plans = urls.filter(FlightPlan.isPlan)
+        let plans = urls.filter(FlightPlan.isPlan) + Array(Set(siblings))
         for url in plans {
             if let plan = FlightPlan.load(url) {
+                if siblings.contains(url) { recordingPlans.insert(plan.id) }
                 flightPlans.removeAll { $0.id == plan.id }
                 flightPlans.append(plan)
+                requestLayouts(for: plan)
+                refreshLayoutMarks()
                 Task {
-                    let points = await Task.detached(priority: .userInitiated) { plan.waypoints() }.value
-                    planRoutes[plan.id] = points
+                    let route = await Task.detached(priority: .userInitiated) { plan.resolved() }.value
+                    planRoutes[plan.id] = route
                 }
             } else {
                 loadError = "No flight plan (field 15) in \(url.lastPathComponent)."
@@ -392,6 +775,22 @@ final class AppState {
         } else {
             selection = wanted
         }
+    }
+
+    /// Plans found beside a recording: the flight the recording was made on.
+    @ObservationIgnored private var recordingPlans: Set<String> = []
+
+    /// The plan files of the flight a recording is named after.
+    static func siblingPlans(of url: URL) -> [URL] {
+        guard let stem = url.lastPathComponent.firstMatch(of: #/^(\d{8})_[A-Z0-9]+_[A-Z0-9]{4}_[A-Z0-9]{4}/#) else { return [] }
+        let name = "\(stem.0).flight.json"
+        let folder = url.deletingLastPathComponent()
+        let year = String(stem.1.prefix(4))
+        let candidates = [
+            folder.appendingPathComponent(name),
+            folder.deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("b2b/\(year)/\(name)"),
+        ]
+        return candidates.filter { FileManager.default.fileExists(atPath: $0.path) }.prefix(1).map { $0 }
     }
 
     func remove(_ item: SourceItem) {
@@ -566,6 +965,7 @@ final class AppState {
         loading = nil
         loadProgress = nil
         loadError = nil
+        requestedFocus = nil
 
         if !live.isEmpty {
             // With nothing running, selecting a source starts it.
@@ -712,13 +1112,62 @@ final class AppState {
     private func refresh() {
         guard let dataset else { return }
         entities = dataset.entities(at: currentTime)
-        refreshTrack()
         refreshMine()
-        let stations = dataset.groundStations(until: currentTime).map {
-            TrackMark(id: "g" + $0.key, kind: .groundStation, position: $0.position, label: "\($0.code)\n\($0.details)")
+        if let visible = withinRadioHorizon(entities) { entities = visible }
+        refreshTrack()
+        // On board, ground stations within the radio horizon only.
+        let reach = mineHere().map { here in
+            (here.0, Self.radioHorizon(here.1, 0))
         }
+        let stations = dataset.groundStations(until: currentTime)
+            .filter { entry in
+                guard let (here, range) = reach else { return true }
+                return Geo.distance(here, entry.position) <= range
+            }
+            .map {
+                TrackMark(id: "g" + $0.key, kind: .groundStation, position: $0.position, label: "\($0.code)\n\($0.details)")
+            }
         if stations != stationMarks { stationMarks = stations }
         refreshInterrogators()
+    }
+
+    // MARK: Radio horizon (on board)
+
+    /// On board (the user's aircraft is recognised at the displayed time),
+    /// aircraft known only from Airframes.io are shown within the radio
+    /// horizon: those the user's aircraft could exchange with air to air.
+    /// Not on board, everything is shown. Hard-coded for now; meant to
+    /// become a setting.
+    static let onBoardRadioHorizon = true
+    /// Altitude assumed for aircraft whose altitude is unknown (Airframes.io
+    /// relayed ones), feet.
+    static let assumedAltitude = 35_000.0
+
+    /// Radio horizon between two heights (feet), in metres: 1.23 × (√h₁ + √h₂) NM.
+    static func radioHorizon(_ h1: Double, _ h2: Double) -> Double {
+        1.23 * (max(h1, 0).squareRoot() + max(h2, 0).squareRoot()) * 1852
+    }
+
+    /// The user's aircraft position and altitude (feet), when on board.
+    private func mineHere() -> (LatLon, Double)? {
+        guard Self.onBoardRadioHorizon, let mineID,
+              let mine = entities.first(where: { $0.id == mineID }),
+              let latitude = mine.latitude, let longitude = mine.longitude else { return nil }
+        return (LatLon(latitude: latitude, longitude: longitude), mine[.altitude] ?? 0)
+    }
+
+    /// The entities to show on board, or nil to show them all.
+    private func withinRadioHorizon(_ all: [Entity]) -> [Entity]? {
+        guard Self.onBoardRadioHorizon, let mineID,
+              let mine = all.first(where: { $0.id == mineID }),
+              let latitude = mine.latitude, let longitude = mine.longitude else { return nil }
+        let here = LatLon(latitude: latitude, longitude: longitude)
+        let range = Self.radioHorizon(mine[.altitude] ?? 0, Self.assumedAltitude)
+        return all.filter { entity in
+            guard entity.relayedOnly, entity.id != selectedID else { return true }
+            guard let lat = entity.latitude, let lon = entity.longitude else { return false }
+            return Geo.distance(here, LatLon(latitude: lat, longitude: lon)) <= range
+        }
     }
 
     /// How long after its last interrogation an aircraft counts as
@@ -798,7 +1247,7 @@ final class AppState {
         if track != selectedTrack { selectedTrack = track }
 
         var marks: [TrackMark] = []
-        let time = Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute().second()
+        let time = Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second()
         for (n, message) in dataset.datalink(of: id).enumerated() where message.t <= currentTime {
             guard let position = dataset.position(of: id, at: message.t) else { continue }
             let when = Date(timeIntervalSince1970: message.t).formatted(time)
