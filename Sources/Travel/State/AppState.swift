@@ -245,7 +245,14 @@ final class AppState {
         }
         reloadOwnFlights()
         startUpcomingPlans()
+        // The globe turns towards where the Mac is, unless data came first.
+        locator.locate { [weak self] here in
+            guard let self, self.dataset == nil, self.requestedFocus == nil else { return }
+            self.requestedFocus = MapFocus(id: UUID(), center: here, extent: 0)
+        }
     }
+
+    @ObservationIgnored private let locator = Locator()
 
     // MARK: Aurora forecast layer
 
