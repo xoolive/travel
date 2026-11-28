@@ -38,6 +38,8 @@ struct LiveRow: View {
                 }
                 .buttonStyle(.borderless)
                 .help(running ? "Stop" : "Start")
+                // In the column of the section buttons (SidebarHeader).
+                .padding(.trailing, SidebarHeader<EmptyView>.trailingInset)
             }
         }
         .help(help)

@@ -144,6 +144,10 @@ struct SourceList: View {
 /// chevron always shown and its buttons at a fixed place, legible on the
 /// panel's material.
 struct SidebarHeader<Trailing: View>: View {
+    /// From the panel's edge to the buttons: shared with the rows' buttons
+    /// (start, stop) so that they line up.
+    static var trailingInset: CGFloat { 8 }
+
     let title: String
     @Binding var expanded: Bool
     @ViewBuilder var trailing: () -> Trailing
@@ -173,6 +177,6 @@ struct SidebarHeader<Trailing: View>: View {
         // An ordinary row, not a section header: the sidebar gives headers a
         // disclosure button of its own on hover, which moved this one.
         .padding(.top, 4)
-        .padding(.trailing, 8)
+        .padding(.trailing, Self.trailingInset)
     }
 }
