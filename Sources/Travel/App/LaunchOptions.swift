@@ -1,3 +1,4 @@
+import Datalink
 import Foundation
 import SwiftUI
 
@@ -77,6 +78,20 @@ extension ContentView {
                 }
             } else {
                 print("no flight plan in \(url.path)")
+            }
+            fflush(stdout)
+        }
+        // --datalink FILE: decode the Airframes.io rows of FILE (one JSON
+        // payload per line) with datalink's library, print the lines.
+        if let i = options.firstIndex(of: "--datalink"), i + 1 < options.count {
+            let url = URL(fileURLWithPath: (options[i + 1] as NSString).expandingTildeInPath)
+            print("datalink \(Datalink.version())")
+            for line in ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n") {
+                do {
+                    print(try Datalink.airframesEvent(event: "message", payloadJson: String(line), sourceName: nil))
+                } catch {
+                    print("error: \(error)")
+                }
             }
             fflush(stdout)
         }

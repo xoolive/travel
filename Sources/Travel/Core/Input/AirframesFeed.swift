@@ -1,0 +1,196 @@
+import Datalink
+import Foundation
+
+/// The Airframes.io live feed, without Redis or the `datalink` CLI: the
+/// Socket.IO websocket is handled here, and each message is decoded by
+/// datalink's library (Rust, through UniFFI) into the JSON line the CLI
+/// writes. Lines are ingested like any other, and appended to the day's
+/// recording (`~/Documents/data/travel/vdl2/<year>/<yyyyMMdd>_airframes.jsonl`).
+/// Reconnects after failures, waiting from 1 s up to 60 s.
+final class AirframesFeed: LiveFeeding, @unchecked Sendable {
+    static let endpoint = URL(string: "wss://ws.airframes.io/socket.io/?EIO=4&transport=websocket")!
+    /// Keychain account of the token.
+    static let tokenAccount = "airframes.io token"
+
+    private let name: String
+    private let queue = DispatchQueue(label: "travel.airframes")
+    private let onStatus: @Sendable (LiveFeed.Status) -> Void
+    private let onBatch: @Sendable ([Series]) -> Void
+    private let session = URLSession(configuration: .default)
+
+    // Touched only on `queue`.
+    private var stopped = false
+    private var attempt = 0
+    private var delay = 1.0
+    private var connectedAt: Date?
+    private let builder = Builder()
+    private var timer: DispatchSourceTimer?
+    private var task: URLSessionWebSocketTask?
+    private var recording: (day: String, handle: FileHandle)?
+    private var decodeErrors = 0
+
+    init(
+        source: LiveSource,
+        onStatus: @escaping @Sendable (LiveFeed.Status) -> Void,
+        onBatch: @escaping @Sendable ([Series]) -> Void
+    ) {
+        name = source.name
+        self.onStatus = onStatus
+        self.onBatch = onBatch
+    }
+
+    func start() {
+        queue.async { [weak self] in
+            guard let self else { return }
+            let timer = DispatchSource.makeTimerSource(queue: self.queue)
+            timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
+            timer.setEventHandler { [weak self] in
+                guard let self else { return }
+                let batch = self.builder.take()
+                if !batch.isEmpty { self.onBatch(batch) }
+            }
+            timer.resume()
+            self.timer = timer
+            self.connect()
+        }
+    }
+
+    func stop() {
+        queue.async {
+            self.stopped = true
+            self.timer?.cancel()
+            self.timer = nil
+            self.task?.cancel(with: .goingAway, reason: nil)
+            self.task = nil
+            try? self.recording?.handle.close()
+            self.recording = nil
+        }
+    }
+
+    // MARK: Connection (on `queue`)
+
+    private func connect() {
+        guard !stopped else { return }
+        attempt += 1
+        let current = attempt
+        // Without a token, as datalink does: the public feed.
+        let token = Keychain.read(Self.tokenAccount) ?? ""
+        onStatus(.connecting)
+        var request = URLRequest(url: Self.endpoint)
+        request.setValue("https://app.airframes.io", forHTTPHeaderField: "Origin")
+        let task = session.webSocketTask(with: request)
+        self.task = task
+        task.resume()
+        receive(task, attempt: current, token: token)
+    }
+
+    /// Engine.IO v4 / Socket.IO: `0{…}` opens, `40{auth}` joins the default
+    /// namespace, `2` is a ping answered by `3`, `42["message",{…}]` an event.
+    private func receive(_ task: URLSessionWebSocketTask, attempt current: Int, token: String) {
+        task.receive { [weak self] result in
+            guard let self else { return }
+            self.queue.async {
+                guard current == self.attempt, !self.stopped else { return }
+                switch result {
+                case let .failure(error):
+                    self.fail(error.localizedDescription, attempt: current)
+                    return
+                case let .success(message):
+                    let text: String? = switch message {
+                    case let .string(text): text
+                    case let .data(data): String(data: data, encoding: .utf8)
+                    @unknown default: nil
+                    }
+                    for packet in (text ?? "").split(separator: "\u{1e}") {
+                        self.handle(String(packet), task: task, token: token)
+                    }
+                }
+                self.receive(task, attempt: current, token: token)
+            }
+        }
+    }
+
+    private func handle(_ packet: String, task: URLSessionWebSocketTask, token: String) {
+        if packet.hasPrefix("0") {
+            let auth = (try? JSONSerialization.data(withJSONObject: ["token": token])).flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
+            task.send(.string("40" + auth)) { _ in }
+        } else if packet == "2" {
+            task.send(.string("3")) { _ in }
+        } else if packet.hasPrefix("40") {
+            connectedAt = Date()
+            onStatus(.connected)
+        } else if packet.hasPrefix("44") {
+            // Namespace connection refused: a wrong or expired token.
+            fail("Refused by Airframes.io: \(packet.dropFirst(2))", attempt: attempt, retry: false)
+        } else if packet.hasPrefix("42") {
+            event(packet.dropFirst(2))
+        }
+    }
+
+    /// `["message", {…}]`: decoded by datalink, ingested and recorded.
+    private func event(_ body: Substring) {
+        guard let array = try? JSONSerialization.jsonObject(with: Data(body.utf8)) as? [Any], array.count >= 2,
+              let name = array[0] as? String, name == "message",
+              let payload = try? JSONSerialization.data(withJSONObject: array[1]),
+              let json = String(data: payload, encoding: .utf8)
+        else { return }
+        let line: String
+        do {
+            line = try Datalink.airframesEvent(event: name, payloadJson: json, sourceName: self.name)
+        } catch {
+            decodeErrors += 1
+            return
+        }
+        var bytes = Array(line.utf8)
+        bytes.withUnsafeBytes { builder.ingest(line: $0) }
+        bytes.append(0x0A)
+        record(Data(bytes))
+    }
+
+    /// Appends to the day's file (UTC), opened again when the day changes.
+    private func record(_ line: Data) {
+        let day = Self.dayFormat.string(from: Date())
+        if recording?.day != day {
+            try? recording?.handle.close()
+            recording = nil
+            let folder = FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Documents/data/travel/vdl2/\(day.prefix(4))")
+            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent("\(day)_airframes.jsonl")
+            if !FileManager.default.fileExists(atPath: url.path) {
+                FileManager.default.createFile(atPath: url.path, contents: nil)
+            }
+            if let handle = try? FileHandle(forWritingTo: url) {
+                _ = try? handle.seekToEnd()
+                recording = (day, handle)
+            }
+        }
+        try? recording?.handle.write(contentsOf: line)
+    }
+
+    private static let dayFormat: DateFormatter = {
+        let format = DateFormatter()
+        format.locale = Locale(identifier: "en_US_POSIX")
+        format.timeZone = TimeZone(identifier: "UTC")
+        format.dateFormat = "yyyyMMdd"
+        return format
+    }()
+
+    /// Reports the failure and connects again later, waiting longer each
+    /// time (from 1 s, after a session of a minute or more, up to 60 s).
+    private func fail(_ message: String, attempt failed: Int, retry: Bool = true) {
+        guard !stopped, failed == attempt else { return }
+        task?.cancel(with: .goingAway, reason: nil)
+        task = nil
+        onStatus(.failed(message))
+        guard retry else { return }
+        if let connectedAt, Date().timeIntervalSince(connectedAt) >= 60 { delay = 1 }
+        connectedAt = nil
+        let wait = delay
+        delay = min(delay * 2, 60)
+        queue.asyncAfter(deadline: .now() + wait) { [weak self] in
+            guard let self, failed == self.attempt else { return }
+            self.connect()
+        }
+    }
+}

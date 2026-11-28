@@ -53,6 +53,7 @@ struct LiveRow: View {
     }
 
     private var help: String {
+        if source.service == .airframes { return "Airframes.io websocket, decoded by datalink · token in the keychain" }
         guard let device = source.device else { return "Redis \(source.address) · \(source.channels)" }
         return [device.model, device.serial.map { "serial \($0)" }].compactMap { $0 }.joined(separator: " · ")
     }
@@ -89,6 +90,7 @@ struct LiveSourceEditor: View {
     enum Mode: String, CaseIterable, Identifiable {
         case receiver = "Receiver"
         case redis = "Redis"
+        case airframes = "Airframes.io"
 
         var id: String { rawValue }
     }
@@ -99,6 +101,9 @@ struct LiveSourceEditor: View {
     let onSave: (LiveSource) -> Void
     @State private var mode: Mode
     @State private var picked: Int?
+    /// Typed in, never read back: the saved one stays in the keychain.
+    @State private var token = ""
+    @State private var hasToken = Keychain.read(AirframesFeed.tokenAccount)?.isEmpty == false
     @Environment(\.dismiss) private var dismiss
 
     init(state: AppState, source: LiveSource, isNew: Bool, onSave: @escaping (LiveSource) -> Void) {
@@ -109,7 +114,7 @@ struct LiveSourceEditor: View {
         _source = State(initialValue: source)
         self.isNew = isNew
         self.onSave = onSave
-        _mode = State(initialValue: source.isDevice || isNew ? .receiver : .redis)
+        _mode = State(initialValue: source.service == .airframes ? .airframes : source.isDevice || isNew ? .receiver : .redis)
         _picked = State(initialValue: source.device?.match(in: state.usb.receivers)?.locationID)
     }
 
@@ -134,6 +139,15 @@ struct LiveSourceEditor: View {
                 Text("Receivers are listed as they are plugged in. Connecting one to a decoder (jet1090, ship162) comes next.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            case .airframes:
+                Form {
+                    TextField("Name", text: $source.name, prompt: Text("Airframes.io"))
+                    SecureField("Token", text: $token, prompt: Text(hasToken ? "Saved in the keychain" : "Airframes.io API token"))
+                }
+                Text("Messages from Airframes.io's websocket, decoded by datalink's library, and recorded in ~/Documents/data/travel/vdl2/<year>/<day>_airframes.jsonl. The token is kept in your login keychain; leave it empty to keep the saved one.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             case .redis:
                 Form {
                     TextField("Name", text: $source.name, prompt: Text("Redis"))
@@ -166,6 +180,7 @@ struct LiveSourceEditor: View {
         switch mode {
         case .receiver: pickedDevice != nil
         case .redis: !source.address.trimmingCharacters(in: .whitespaces).isEmpty
+        case .airframes: true
         }
     }
 
@@ -181,8 +196,17 @@ struct LiveSourceEditor: View {
             }
         case .redis:
             saved.device = nil
+            saved.service = nil
             saved.address = saved.address.trimmingCharacters(in: .whitespaces)
             if saved.name.isEmpty { saved.name = "Redis" }
+        case .airframes:
+            saved.device = nil
+            saved.service = .airframes
+            saved.address = "airframes.io"
+            saved.channels = ""
+            if saved.name.isEmpty { saved.name = "Airframes.io" }
+            let typed = token.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !typed.isEmpty { Keychain.write(typed, for: AirframesFeed.tokenAccount) }
         }
         onSave(saved)
         dismiss()

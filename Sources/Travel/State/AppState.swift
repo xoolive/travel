@@ -215,7 +215,7 @@ final class AppState {
     @ObservationIgnored private var liveDataset: Dataset
     /// Registrations and type codes of aircraft.
     private(set) var database: AircraftDatabase
-    @ObservationIgnored private var feeds: [UUID: LiveFeed] = [:]
+    @ObservationIgnored private var feeds: [UUID: LiveFeeding] = [:]
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var loading: Task<Void, Never>?
 
@@ -832,9 +832,7 @@ final class AppState {
         // Receivers are not connected to a decoder yet.
         guard feeds[source.id] == nil, !source.isDevice else { return }
         let id = source.id
-        let feed = LiveFeed(
-            source: source,
-            onStatus: { [weak self] status in
+        let onStatus: @Sendable (LiveFeed.Status) -> Void = { [weak self] status in
                 Task { @MainActor in
                     guard let self, self.feeds[id] != nil else { return }
                     switch status {
@@ -843,8 +841,8 @@ final class AppState {
                     case let .failed(message): self.liveStatus[id] = .failed(message)
                     }
                 }
-            },
-            onBatch: { [weak self] batch in
+            }
+        let onBatch: @Sendable ([Series]) -> Void = { [weak self] batch in
                 Task { @MainActor in
                     guard let self, self.feeds[id] != nil else { return }
                     let live = self.liveDataset
@@ -855,7 +853,10 @@ final class AppState {
                     }
                 }
             }
-        )
+        let feed: LiveFeeding = switch source.service {
+        case .airframes: AirframesFeed(source: source, onStatus: onStatus, onBatch: onBatch)
+        case nil: LiveFeed(source: source, onStatus: onStatus, onBatch: onBatch)
+        }
         feeds[id] = feed
         liveStatus[id] = .connecting
         feed.start()

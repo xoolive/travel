@@ -40,6 +40,14 @@ struct LiveSource: Identifiable, Codable, Hashable {
     var channels: String
     /// Set for a local receiver; nil for Redis.
     var device: Device?
+    /// A service connected to directly (no Redis); nil for Redis and receivers.
+    var service: Service?
+
+    enum Service: String, Codable, Hashable {
+        /// Airframes.io's websocket, decoded by datalink's library; its
+        /// token is in the keychain.
+        case airframes
+    }
 
     var isDevice: Bool { device != nil }
 
@@ -56,8 +64,13 @@ struct LiveSource: Identifiable, Codable, Hashable {
 }
 
 extension LiveSource {
-    /// Parses redis://host:port/channel1,channel2.
+    /// Parses redis://host:port/channel1,channel2, or airframes:// (the
+    /// Airframes.io websocket, with the token from the keychain).
     init?(url text: String) {
+        if text.hasPrefix("airframes:") {
+            self.init(name: "Airframes.io", address: "airframes.io", channels: "", service: .airframes)
+            return
+        }
         guard let url = URL(string: text), url.scheme == "redis", let host = url.host else { return nil }
         let channels = url.path.split(separator: "/").joined(separator: " ").replacingOccurrences(of: ",", with: " ")
         self.init(
@@ -68,9 +81,15 @@ extension LiveSource {
     }
 }
 
+/// A running live source.
+protocol LiveFeeding: AnyObject {
+    func start()
+    func stop()
+}
+
 /// Subscribes to one live source, parses what arrives and delivers batches
 /// twice a second. Reconnects after failures until stopped.
-final class LiveFeed: @unchecked Sendable {
+final class LiveFeed: LiveFeeding, @unchecked Sendable {
     enum Status: Sendable, Equatable {
         case connecting
         case connected
