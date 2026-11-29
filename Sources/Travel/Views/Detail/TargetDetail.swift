@@ -168,6 +168,8 @@ struct AirportCard: View {
         /// The filed procedure that B2B's replaced: dimmed, as on the map.
         var filed = false
         var id: String { label }
+        /// A stand, or a gate (often the stand): clicking it centres the map there.
+        var isStand: Bool { label == "Stand" || label == "Gate" }
 
         static func text(_ label: String, _ value: String?, filed: Bool = false) -> Row {
             var row = Row(label, value, reference: "")
@@ -236,9 +238,9 @@ struct AirportCard: View {
                 .font(.caption.monospacedDigit())
                 .contentShape(Rectangle())
                 .onTapGesture {
-                    if row.label == "Stand", let stand = row.value, let onStand { onStand(stand) } else { onSelect?() }
+                    if row.isStand, let stand = row.value, let onStand { onStand(stand) } else { onSelect?() }
                 }
-                .help(row.label == "Stand" ? "Centre the map on stand \(row.value ?? "")" : "Zoom on \(code)")
+                .help(row.isStand ? "Centre the map on \(row.label.lowercased()) \(row.value ?? "")" : "Zoom on \(code)")
             }
         }
         .padding(8)
@@ -299,6 +301,10 @@ struct TargetDetail: View {
                     if let plan = state.flightPlan(for: id, callsign: entity?.name ?? state.dataset?.name(of: id)) {
                         Divider()
                         FlightPlanView(state: state, plan: plan)
+                    } else if id == state.mineID, let flight = state.mineFlight {
+                        // No B2B plan (outside Europe): what Flighty knows.
+                        Divider()
+                        OwnFlightView(state: state, flight: flight)
                     }
 
                     Divider()
@@ -529,5 +535,75 @@ struct SpaceWeatherView: View {
         if magneticLatitude < edge - 2 { return "south of the oval" }
         if magneticLatitude <= edge + 10 { return "under the oval" }
         return "poleward of it"
+    }
+}
+
+/// The user's flight as Flighty knows it, for flights without a B2B plan:
+/// departure and arrival cards with gate and runway times, as B2B names
+/// them (ATOA is the landing), and gates.
+struct OwnFlightView: View {
+    @Bindable var state: AppState
+    let flight: OwnFlight
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("FLIGHT · FLIGHTY · UTC")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .help("Times from Flighty, UTC: scheduled (S), estimated (E) and actual (A); +1 means the next day after the scheduled off-block.")
+            HStack(alignment: .top, spacing: 6) {
+                AirportCard(code: flight.origin, rows: departureRows,
+                            onSelect: { state.focus(airport: flight.origin) },
+                            onStand: { state.focus(stand: $0, at: flight.origin) })
+                Image(systemName: "arrow.right")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.top, 8)
+                AirportCard(code: flight.destination, rows: arrivalRows,
+                            onSelect: { state.focus(airport: flight.destination) },
+                            onStand: { state.focus(stand: $0, at: flight.destination) })
+            }
+        }
+    }
+
+    private var reference: String { Self.string(flight.times.offBlockScheduled ?? flight.offBlock) ?? "" }
+
+    /// The actual time, else the estimated one.
+    private func best(_ name: String, _ actual: Double?, _ estimated: Double?) -> AirportCard.Row {
+        if let actual { return .init("A" + name, Self.string(actual), reference: reference, actual: true) }
+        return .init("E" + name, Self.string(estimated), reference: reference)
+    }
+
+    private var departureRows: [AirportCard.Row] {
+        let t = flight.times
+        return ([
+            .init("SOBT", Self.string(t.offBlockScheduled), reference: reference),
+            best("OBT", t.offBlockActual, t.offBlockEstimated),
+            best("TOT", t.takeOffActual, t.takeOffEstimated),
+            .text("Gate", flight.departureGate),
+        ] as [AirportCard.Row]).filter { $0.value != nil }
+    }
+
+    private var arrivalRows: [AirportCard.Row] {
+        let t = flight.times
+        return ([
+            best("TOA", t.landingActual, t.landingEstimated),
+            .init("SIBT", Self.string(t.inBlockScheduled), reference: reference),
+            best("IBT", t.inBlockActual, t.inBlockEstimated),
+            .text("Gate", flight.arrivalGate),
+        ] as [AirportCard.Row]).filter { $0.value != nil }
+    }
+
+    private static let format: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter
+    }()
+
+    /// As B2B's times are written, which the cards read.
+    private static func string(_ t: Double?) -> String? {
+        t.map { format.string(from: Date(timeIntervalSince1970: $0)) }
     }
 }

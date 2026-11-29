@@ -74,6 +74,10 @@ final class Dataset {
 
     var hasPositions: Bool { south <= north }
 
+    /// The earliest position heard: where the map turns when a file opens.
+    private(set) var firstPosition: LatLon?
+    private var firstTime = Double.infinity
+
     var center: LatLon {
         LatLon(latitude: (south + north) / 2, longitude: (west + east) / 2)
     }
@@ -226,6 +230,10 @@ final class Dataset {
             if let first = times.min() { start = min(start, first) }
             if let last = times.max() { end = max(end, last) }
             for p in item.track {
+                if p.t < firstTime {
+                    firstTime = p.t
+                    firstPosition = LatLon(latitude: p.latitude, longitude: p.longitude)
+                }
                 south = min(south, p.latitude); north = max(north, p.latitude)
                 west = min(west, p.longitude); east = max(east, p.longitude)
             }

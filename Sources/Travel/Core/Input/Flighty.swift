@@ -17,6 +17,9 @@ struct OwnFlight: Sendable, Equatable {
     var arrival: Double
     /// Flighty's times one by one, seconds since 1970; nil when unknown.
     var times = Times()
+    /// Gates as Flighty gives them: often the stand.
+    var departureGate: String?
+    var arrivalGate: String?
 
     /// Gate times, best known: what timetables and B2B's EOBT refer to.
     var offBlock: Double { times.offBlockActual ?? times.offBlockEstimated ?? times.offBlockScheduled ?? departure }
@@ -63,7 +66,8 @@ enum Flighty {
                f.departureScheduleGateOriginal, f.departureScheduleGateEstimated, f.departureScheduleGateActual,
                f.departureScheduleRunwayEstimated, f.departureScheduleRunwayActual,
                f.arrivalScheduleRunwayEstimated, f.arrivalScheduleRunwayActual,
-               f.arrivalScheduleGateOriginal, f.arrivalScheduleGateEstimated, f.arrivalScheduleGateActual
+               f.arrivalScheduleGateOriginal, f.arrivalScheduleGateEstimated, f.arrivalScheduleGateActual,
+               f.departureGate, f.arrivalGate
         FROM Flight f
         JOIN UserFlight u ON u.flightId = f.id AND u.isMyFlight = 1 AND u.deleted IS NULL
         JOIN User me ON me.remoteId = u.userId
@@ -122,7 +126,8 @@ enum Flighty {
                     takeOffEstimated: time(13), takeOffActual: time(14),
                     landingEstimated: time(15), landingActual: time(16),
                     inBlockScheduled: time(17), inBlockEstimated: time(18), inBlockActual: time(19)
-                )
+                ),
+                departureGate: text(20), arrivalGate: text(21)
             ))
         }
         return flights.sorted { $0.departure < $1.departure }

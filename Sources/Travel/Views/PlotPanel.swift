@@ -86,7 +86,12 @@ struct PlotStack: View {
             ForEach(content.lines) { line in
                 ForEach(line.points.indices, id: \.self) { i in
                     let x = Date(timeIntervalSince1970: line.points[i].t)
-                    if line.asPoints {
+                    // A run of one sample (ADS-C reports minutes apart) has no
+                    // line to draw: a point instead.
+                    let alone = !line.asPoints && line.runs.count == line.points.count
+                        && (i == 0 || line.runs[i - 1] != line.runs[i])
+                        && (i == line.points.count - 1 || line.runs[i + 1] != line.runs[i])
+                    if line.asPoints || alone {
                         PointMark(x: .value("Time", x), y: .value("Value", line.points[i].v))
                             .symbolSize(8)
                             .foregroundStyle(by: .value("Series", line.id))
@@ -396,7 +401,30 @@ private struct DatalinkList: View {
                                    + message.channels.sorted().map { String(format: "%.3f MHz", $0) })
                                 .compactMap { $0 }.joined(separator: "\n"))
                     }
-                    if let text = message.text, !text.isEmpty {
+                    if !message.lines.isEmpty {
+                        // CPDLC and ADS-C in words; the raw text on hover.
+                        VStack(alignment: .leading, spacing: 1) {
+                            ForEach(Array(message.lines.enumerated()), id: \.offset) { _, line in
+                                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                                    Text(line.meta)
+                                        .font(.caption2.monospaced())
+                                        .foregroundStyle(.secondary)
+                                        .frame(width: 78, alignment: .leading)
+                                        .lineLimit(1)
+                                    // Values bright, in a fixed-width face; the template dimmer.
+                                    // A line without template (ADS-C) is all value.
+                                    let templated = line.parts.contains { $0.isValue }
+                                    line.parts.reduce(Text("")) { phrase, part in
+                                        phrase + (part.isValue || !templated
+                                            ? Text(part.text).font(.caption.monospaced().weight(.semibold)).foregroundColor(.primary)
+                                            : Text(part.text).font(.caption).foregroundColor(.secondary))
+                                    }
+                                    .fixedSize(horizontal: false, vertical: true)
+                                }
+                            }
+                        }
+                        .help(message.text ?? "")
+                    } else if let text = message.text, !text.isEmpty {
                         Text(text)
                             .font(.caption.monospaced())
                             .foregroundStyle(.secondary)

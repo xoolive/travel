@@ -81,8 +81,24 @@ final class HoverCard: NSVisualEffectView {
         address.stringValue = lead == content.address ? "" : content.address
     }
 
-    /// The pointer must keep reaching the icon underneath.
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    /// Set on cards that stay shown (the user's aircraft): a click on the
+    /// card selects its aircraft, as a click on the icon does.
+    var onClick: (() -> Void)?
+
+    /// A hover card lets the pointer reach the icon underneath.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard onClick != nil, !isHidden else { return nil }
+        return frame.contains(point) ? self : nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let onClick else { return super.mouseDown(with: event) }
+        onClick()
+    }
+
+    override func resetCursorRects() {
+        if onClick != nil { addCursorRect(bounds, cursor: .pointingHand) }
+    }
 }
 
 extension GlobeView.Coordinator {

@@ -44,10 +44,14 @@ struct GlobeView: NSViewRepresentable {
     var mineID: String?
     /// Dashed great circle from the user's aircraft to its destination.
     var route: [LatLon] = []
+    /// The selected aircraft's ADS-C projected intent (dashed).
+    var intent: [LatLon] = []
     /// Routes of dropped flight plans, departure to destination.
     var plans: [[LatLon]] = []
     /// The filed SIDs and STARs that B2B replaced (drawn in gray).
     var replacedPlans: [[LatLon]] = []
+    /// Runways, taxiways, aprons and buildings of airports (OSM), by ICAO code.
+    var surfaces: [String: [AirportLayout.Surface]] = [:]
     /// Third line of the user's aircraft card (flight, runway alignment).
     var mineNote: String?
     /// Extended centreline of the runway the user's aircraft is aligned with.
@@ -94,7 +98,10 @@ struct GlobeView: NSViewRepresentable {
         coordinator.syncSelection(selectedID, on: map)
         coordinator.syncTrack(track, on: map)
         coordinator.syncMarks(marks, on: map)
+        coordinator.surfaces = surfaces
+        coordinator.syncSurfaces(surfaces, on: map)
         coordinator.syncPlans(plans, replaced: replacedPlans, on: map)
+        coordinator.syncIntent(intent, on: map)
         coordinator.syncRadars(radars, on: map)
         coordinator.syncMine(mineID, route: route, note: mineNote, centerline: centerline, on: map)
         coordinator.syncAurora(aurora, on: map)
@@ -157,6 +164,11 @@ struct GlobeView: NSViewRepresentable {
         var auroraOverlay: AuroraOverlay?
 
         var planLines: [MKPolyline] = []
+        var surfaces: [String: [AirportLayout.Surface]] = [:]
+        var surfaceOverlays: [String: [MKOverlay]] = [:]
+        var intentLine: MKPolyline?
+        var intentPoints: [LatLon] = []
+        static let intentTitle = "intent"
         var planSignature: [Double] = []
 
         var radarAnnotations: [String: RadarAnnotation] = [:]
@@ -178,14 +190,14 @@ struct GlobeView: NSViewRepresentable {
             self.zoomRequest = zoomRequest
             guard let focus, zoom || focus.id != focusID else { return }
             focusID = focus.id
+            let center = CLLocationCoordinate2D(latitude: focus.center.latitude, longitude: focus.center.longitude)
+            // Without a zoom request: turn towards it, at the same height.
+            guard zoom else {
+                map.setCenter(center, animated: true)
+                return
+            }
             let fitting = min(20_000_000, max(focus.closest, focus.extent * 1.6))
-            let camera = MKMapCamera(
-                lookingAtCenter: CLLocationCoordinate2D(latitude: focus.center.latitude, longitude: focus.center.longitude),
-                fromDistance: zoom ? fitting : max(fitting, map.camera.centerCoordinateDistance),
-                pitch: 0,
-                heading: 0
-            )
-            map.setCamera(camera, animated: true)
+            map.setCamera(MKMapCamera(lookingAtCenter: center, fromDistance: fitting, pitch: 0, heading: 0), animated: true)
         }
 
         func syncTargets(_ entities: [Entity], highlighted: Set<String>, on map: MKMapView) {
@@ -325,6 +337,7 @@ struct GlobeView: NSViewRepresentable {
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if overlay is AuroraOverlay { return AuroraRenderer(overlay: overlay) }
+            if let renderer = surfaceRenderer(for: overlay) { return renderer }
             guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let renderer = MKPolylineRenderer(polyline: line)
             if line.title == Self.planTitle || line.title == Self.filedPlanTitle {
@@ -332,6 +345,12 @@ struct GlobeView: NSViewRepresentable {
                 renderer.strokeColor = (filed ? NSColor.systemGray : NSColor.systemPurple).withAlphaComponent(filed ? 0.7 : 0.9)
                 renderer.lineWidth = filed ? 1.5 : 2
                 renderer.lineDashPattern = [6, 4]
+                return renderer
+            }
+            if line.title == Self.intentTitle {
+                renderer.strokeColor = NSColor.systemYellow.withAlphaComponent(0.85)
+                renderer.lineWidth = 2
+                renderer.lineDashPattern = [4, 4]
                 return renderer
             }
             if line.title == Self.centerlineTitle {
@@ -418,6 +437,7 @@ struct GlobeView: NSViewRepresentable {
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             // Once the camera has settled, not during a gesture.
             applyStyle(to: mapView)
+            syncSurfaces(surfaces, on: mapView)
         }
     }
 }

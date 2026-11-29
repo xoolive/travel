@@ -86,7 +86,18 @@ struct ContentView: View {
             StatusOverlay(state: state)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.leading, panelVisible ? Layout.contentLeading : 0)
+
+            if state.showsGoTo {
+                // Closed by a click anywhere else.
+                Color.black.opacity(0.001)
+                    .onTapGesture { state.showsGoTo = false }
+                GoToPanel(state: state)
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, 90)
+                    .transition(.opacity)
+            }
         }
+        .animation(.snappy(duration: 0.15), value: state.showsGoTo)
         .animation(.snappy(duration: 0.25), value: panelVisible)
         .background {
             GeometryReader { geometry in

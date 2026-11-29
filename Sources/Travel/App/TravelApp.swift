@@ -34,6 +34,11 @@ struct TravelApp: App {
                     }
                 }
             }
+            // As in the Finder: Go ▸ Go to… (⇧⌘G).
+            CommandMenu("Go") {
+                Button("Go to…") { delegate.state.showsGoTo = true }
+                    .keyboardShortcut("g", modifiers: [.command, .shift])
+            }
         }
     }
 }

@@ -28,6 +28,12 @@ extension GlobeView.Coordinator {
             mineCard = nil
         } else if id != nil, mineCard == nil {
             let card = HoverCard()
+            card.onClick = { [weak self, weak map] in
+                guard let self, let map, let id = self.mineID else { return }
+                self.selectedID = id
+                self.onSelect(id)
+                self.refreshIcons(on: map)
+            }
             map.addSubview(card)
             mineCard = card
         }

@@ -49,6 +49,12 @@ extension ContentView {
         }
         if !backfill.isEmpty { state.backfill(backfill) }
         if options.contains("--table") { showTable = true }
+        // As Go ▸ Go to… (⇧⌘G) with this text: the first match.
+        if let i = options.firstIndex(of: "--goto"), i + 1 < options.count,
+           let airport = Airports.search(options[i + 1], limit: 1).first {
+            try? await Task.sleep(for: .seconds(1))
+            state.goTo(airport)
+        }
         if options.contains("--zoom") {
             while state.dataset == nil { try? await Task.sleep(for: .milliseconds(200)) }
             zoomRequest += 1
@@ -88,7 +94,16 @@ extension ContentView {
             print("datalink \(Datalink.version())")
             for line in ((try? String(contentsOf: url, encoding: .utf8)) ?? "").split(separator: "\n") {
                 do {
-                    print(try Datalink.airframesEvent(event: "message", payloadJson: String(line), sourceName: nil))
+                    let decoded = try Datalink.airframesEvent(event: "message", payloadJson: String(line), sourceName: nil)
+                    print(decoded)
+                    // The CPDLC / ADS-C rendering, as the sidebar shows it.
+                    if let object = try? JSONSerialization.jsonObject(with: Data(decoded.utf8)) as? NSDictionary,
+                       let arinc = ((object["airframes"] as? NSDictionary)?["app"] as? NSDictionary)?["arinc622"] as? NSDictionary {
+                        let src = ((object["airframes"] as? NSDictionary)?["src"] as? NSDictionary)?["addr_type"] as? String
+                        for rendered in DatalinkText.lines(arinc, fromAircraft: src.map { $0 == "aircraft" }) {
+                            print("  \(rendered.meta) | \(rendered.text)")
+                        }
+                    }
                 } catch {
                     print("error: \(error)")
                 }

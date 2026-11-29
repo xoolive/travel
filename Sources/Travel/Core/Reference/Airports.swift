@@ -71,6 +71,81 @@ enum Airports {
         return result
     }()
 
+    /// An airport as the "Go to" search lists it.
+    struct Entry: Sendable, Equatable, Identifiable {
+        var icao: String
+        var iata: String?
+        var name: String
+        var country: String
+        var position: LatLon
+        var id: String { icao }
+        /// The name and country, lowercased and without accents, for matching.
+        fileprivate var folded: String
+    }
+
+    private struct Listed: Decodable {
+        let icao: String
+        let iata: String?
+        let name: String?
+        let country: String?
+        let lat: Double
+        let lon: Double
+    }
+
+    private static let entries: [Entry] = {
+        guard let url = Bundle.main.url(forResource: "airports", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let listed = try? JSONDecoder().decode([FailableListed].self, from: data)
+        else { return [] }
+        return listed.compactMap(\.value).filter { $0.icao.count == 4 }.map { airport in
+            let name = airport.name ?? airport.icao
+            let country = airport.country ?? ""
+            return Entry(icao: airport.icao.uppercased(), iata: airport.iata.flatMap { $0.isEmpty ? nil : $0.uppercased() },
+                         name: name, country: country,
+                         position: LatLon(latitude: airport.lat, longitude: airport.lon),
+                         folded: fold(name + " " + country))
+        }
+    }()
+
+    private struct FailableListed: Decodable {
+        let value: Listed?
+        init(from decoder: Decoder) throws { value = try? Listed(from: decoder) }
+    }
+
+    private static func fold(_ text: String) -> String {
+        text.folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil).lowercased()
+    }
+
+    /// Airports matching what is typed, best first: the ICAO code, then the
+    /// IATA code, then the start of a word of the name (or country), then
+    /// anywhere in it. "lfbo", "tls", "toulouse", "blagnac" all find LFBO.
+    static func search(_ query: String, limit: Int = 8) -> [Entry] {
+        let text = fold(query.trimmingCharacters(in: .whitespaces))
+        guard !text.isEmpty else { return [] }
+        let code = text.uppercased()
+        let words = text.split(separator: " ").map(String.init)
+        var scored: [(Int, Entry)] = []
+        for entry in entries {
+            var score: Int?
+            if entry.icao == code { score = 0 }
+            else if entry.iata == code { score = 1 }
+            else if entry.icao.hasPrefix(code) { score = 2 }
+            else if entry.iata?.hasPrefix(code) == true { score = 3 }
+            else {
+                // Every typed word starts a word of the name, or else appears in it.
+                let nameWords = entry.folded.split(whereSeparator: { !$0.isLetter && !$0.isNumber })
+                if entry.folded.hasPrefix(text) { score = 4 }
+                else if words.allSatisfy({ word in nameWords.contains { $0.hasPrefix(word) } }) { score = 5 }
+                else if words.allSatisfy({ entry.folded.contains($0) }) { score = 6 }
+            }
+            // Airports with an IATA code (airline service) before airfields.
+            if let score { scored.append((2 * score + (entry.iata == nil ? 1 : 0), entry)) }
+        }
+        return scored
+            .sorted { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1.icao < $1.1.icao }
+            .prefix(limit).map(\.1)
+    }
+
     /// Where the airport with this four-letter ICAO code is, if known.
     static func position(of code: String) -> LatLon? {
         let code = code.trimmingCharacters(in: .whitespaces).uppercased()

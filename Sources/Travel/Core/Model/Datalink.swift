@@ -113,4 +113,10 @@ struct DatalinkMessage: Sendable, Equatable {
     var summary: String
     /// Decoded text, for ACARS messages.
     var text: String?
+    /// The ARINC 622 application (CPDLC, ADS-C) in words, as tangram shows it.
+    var lines: [DatalinkLine] = []
+    /// ADS-C projected path: from the reported position through the
+    /// intermediate and fixed projected intent, else through the predicted
+    /// route (next, next+1).
+    var intent: [LatLon] = []
 }

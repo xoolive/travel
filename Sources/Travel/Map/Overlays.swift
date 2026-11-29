@@ -95,6 +95,22 @@ extension GlobeView.Coordinator {
         if !lines.isEmpty { map.addOverlays(lines, level: .aboveLabels) }
     }
 
+    // MARK: ADS-C intent
+
+    func syncIntent(_ points: [LatLon], on map: MKMapView) {
+        // A geodesic line holds more points than given: compared by what was given.
+        guard points != intentPoints else { return }
+        intentPoints = points
+        if let intentLine { map.removeOverlay(intentLine) }
+        intentLine = nil
+        guard points.count >= 2 else { return }
+        let coordinates = points.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+        let line = MKGeodesicPolyline(coordinates: coordinates, count: coordinates.count)
+        line.title = Self.intentTitle
+        intentLine = line
+        map.addOverlay(line, level: .aboveLabels)
+    }
+
     // MARK: Flight plans
 
     static let planTitle = "plan"

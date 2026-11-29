@@ -15,8 +15,10 @@ struct MapPane: View {
             highlighted: state.highlighted,
             mineID: state.mineID,
             route: state.mineRoute,
+            intent: state.selectedIntent,
             plans: state.planRoutes.values.map { $0.points.map(\.position) },
             replacedPlans: state.planRoutes.values.flatMap { $0.replaced.map { $0.map(\.position) } },
+            surfaces: state.airportLayouts.mapValues(\.surfaces),
             mineNote: state.mineNote,
             centerline: state.mineAlignment?.ongoing == true ? state.mineCenterline : [],
             aurora: state.showsAurora ? state.aurora : nil,
@@ -49,7 +51,9 @@ struct MapPane: View {
     private var focus: MapFocus? {
         if let requested = state.requestedFocus { return requested }
         guard let dataset = state.dataset, dataset.hasPositions else { return nil }
-        return MapFocus(id: dataset.id, center: dataset.center, extent: dataset.extent)
+        // Airframes.io's aircraft are all over the globe: their middle means nothing.
+        if dataset.isLive, state.runsWorldwideFeed { return nil }
+        return MapFocus(id: dataset.id, center: dataset.firstPosition ?? dataset.center, extent: dataset.extent)
     }
 }
 

@@ -363,7 +363,9 @@ final class Builder {
             t: t, channel: channel, station: station,
             stationName: self.text(message, "station_name") ?? arinc.flatMap { self.text($0, "atsu_address") },
             stationPosition: stationPosition,
-            fromAircraft: fromAircraft, summary: summary, text: text
+            fromAircraft: fromAircraft, summary: summary, text: text,
+            lines: arinc.map { DatalinkText.lines($0, fromAircraft: fromAircraft) } ?? [],
+            intent: arinc.map(DatalinkText.intent) ?? []
         ))
         let reported = arinc.map { adsc($0, into: i, t: t) } ?? false
         kinematics(message, into: i, t: t, position: !reported)
@@ -529,7 +531,9 @@ final class Builder {
             t: t, channel: number(payload, "frequency"), station: station,
             stationName: arinc.flatMap { text($0, "atsu_address") } ?? known?.name,
             stationPosition: known?.position,
-            fromAircraft: fromAircraft, summary: summary, text: text(payload, "text")
+            fromAircraft: fromAircraft, summary: summary, text: text(payload, "text"),
+            lines: arinc.map { DatalinkText.lines($0, fromAircraft: fromAircraft) } ?? [],
+            intent: arinc.map(DatalinkText.intent) ?? []
         ))
         // An ADS-C report is more precise and more recent than what
         // `kinematics` holds, which Airframes.io flight tracking overrides.

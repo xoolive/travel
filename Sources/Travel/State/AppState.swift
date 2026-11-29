@@ -77,6 +77,9 @@ final class AppState {
     private(set) var selectedTrack: [TrackSegment] = []
     /// Datalink and TCAS events of the selected aircraft, up to now.
     private(set) var selectedMarks: [TrackMark] = []
+    /// The selected aircraft's latest ADS-C projected intent, within the
+    /// last 30 minutes.
+    private(set) var selectedIntent: [LatLon] = []
     /// Ground stations heard so far.
     private(set) var stationMarks: [TrackMark] = []
     /// Interrogators heard recently, at their candidate site.
@@ -100,16 +103,34 @@ final class AppState {
 
     /// Fetches (or reads from the cache) the layout of the airports of a plan.
     private func requestLayouts(for plan: FlightPlan) {
-        for icao in [plan.departure, plan.destination] where !layoutRequested.contains(icao) {
-            layoutRequested.insert(icao)
-            Task {
-                guard let layout = await AirportLayout.load(icao) else {
-                    layoutRequested.remove(icao)  // asked again with the next plan
-                    return
-                }
-                airportLayouts[icao] = layout
-                refreshLayoutMarks()
+        for icao in [plan.departure, plan.destination] { requestLayout(icao) }
+    }
+
+    /// Runways and stands from OSM (cached), shown once they arrive.
+    private func requestLayout(_ icao: String) {
+        guard !layoutRequested.contains(icao) else { return }
+        layoutRequested.insert(icao)
+        Task {
+            guard let layout = await AirportLayout.load(icao) else {
+                layoutRequested.remove(icao)  // asked again later
+                return
             }
+            airportLayouts[icao] = layout
+            refreshLayoutMarks()
+        }
+    }
+
+    /// The "Go to airport" panel (⇧⌘G).
+    var showsGoTo = false
+
+    /// Zooms on the airport chosen in "Go to", and shows its runways and stands.
+    func goTo(_ airport: Airports.Entry) {
+        showsGoTo = false
+        requestLayout(airport.icao)
+        if airportLayouts[airport.icao] != nil || Airports.position(of: airport.icao) != nil {
+            focus(airport: airport.icao)
+        } else {
+            requestedFocus = MapFocus(id: UUID(), center: airport.position, extent: 4_000, frame: true, closest: 3_000)
         }
     }
 
@@ -119,6 +140,11 @@ final class AppState {
         for plan in flightPlans + planStatus.values.compactMap(\.plan) {
             if let stand = plan.times.departureStand { assigned[plan.departure, default: []].insert(stand) }
             if let stand = plan.times.stand { assigned[plan.destination, default: []].insert(stand) }
+        }
+        // The gates of the user's flight (Flighty), where they name a stand.
+        if let flight = mineFlight {
+            if let gate = flight.departureGate { assigned[flight.origin, default: []].insert(gate) }
+            if let gate = flight.arrivalGate { assigned[flight.destination, default: []].insert(gate) }
         }
         var marks: [TrackMark] = []
         for (icao, layout) in airportLayouts {
@@ -248,7 +274,8 @@ final class AppState {
         // The globe turns towards where the Mac is, unless data came first.
         locator.locate { [weak self] here in
             self?.here = here
-            guard let self, self.dataset == nil, self.requestedFocus == nil else { return }
+            // Not over a recording being opened, which turns the map to its data.
+            guard let self, self.dataset == nil, self.selection.isEmpty, self.requestedFocus == nil else { return }
             self.requestedFocus = MapFocus(id: UUID(), center: here, extent: 0)
         }
     }
@@ -267,6 +294,11 @@ final class AppState {
             }
         }
         return here
+    }
+
+    /// An Airframes.io feed is running.
+    var runsWorldwideFeed: Bool {
+        liveSources.contains { $0.service == .airframes && isRunning($0) }
     }
 
     /// Keeps the radius of the Airframes.io feeds on the aircraft followed.
@@ -728,7 +760,15 @@ final class AppState {
             }
         }
         if id != mineID { mineID = id }
-        if flight != mineFlight { mineFlight = flight }
+        if flight != mineFlight {
+            mineFlight = flight
+            // Its airports' layouts, with its gates as stands.
+            if let flight {
+                requestLayout(flight.origin)
+                requestLayout(flight.destination)
+            }
+            refreshLayoutMarks()
+        }
         let alignment = id.flatMap { id in flight.flatMap { alignment(of: id, flight: $0, at: t) } }
         if alignment != mineAlignment { mineAlignment = alignment }
         var centerline: [LatLon] = []
@@ -1278,8 +1318,13 @@ final class AppState {
         guard let dataset, let id = selectedID else {
             if !selectedTrack.isEmpty { selectedTrack = [] }
             if !selectedMarks.isEmpty { selectedMarks = [] }
+            if !selectedIntent.isEmpty { selectedIntent = [] }
             return
         }
+        let intent = dataset.datalink(of: id)
+            .last { $0.t <= currentTime && !$0.intent.isEmpty }
+            .flatMap { currentTime - $0.t < 1800 ? $0.intent : nil } ?? []
+        if intent != selectedIntent { selectedIntent = intent }
         let track = dataset.track(for: id, until: currentTime)
         if track != selectedTrack { selectedTrack = track }
 
