@@ -55,6 +55,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     let state = AppState()
 
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Nothing is drawn for a window that cannot be seen: the state stops
+        // updating targets and the map until one can.
+        NotificationCenter.default.addObserver(
+            forName: NSWindow.didChangeOcclusionStateNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                let visible = NSApp.windows.contains { $0.canBecomeMain && $0.occlusionState.contains(.visible) }
+                if self.state.isOnScreen != visible { self.state.isOnScreen = visible }
+            }
+        }
+    }
+
     /// Clicking the Dock icon with the window closed brings it back.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if !hasVisibleWindows { showWindow() }

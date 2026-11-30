@@ -1333,8 +1333,16 @@ final class AppState {
         }
     }
 
+    /// Whether a window of the app can be seen (not hidden, minimised,
+    /// covered or on another Space). Unseen, the clock goes on and live
+    /// data is still received, but targets, map and panels are not updated;
+    /// they are, once, when a window shows again.
+    @ObservationIgnored var isOnScreen = true {
+        didSet { if isOnScreen, !oldValue { refresh() } }
+    }
+
     private func refresh() {
-        guard let dataset else { return }
+        guard let dataset, isOnScreen else { return }
         // Relayed aircraft far beyond the last horizon are not computed;
         // the margin covers what they fly between two ticks, and more.
         entities = dataset.entities(at: currentTime, around: lastHorizon.map { ($0.place, $0.range + 300_000) }, keep: selectedID)
