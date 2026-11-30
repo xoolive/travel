@@ -30,8 +30,9 @@ enum RecordingLoader {
 
     /// Blocking; call off the main thread. `progress` receives 0...1.
     static func load(_ urls: [URL], progress: @escaping @Sendable (Double) -> Void) throws -> [Series] {
-        let master = Builder()
-        let workers = max(2, ProcessInfo.processInfo.activeProcessorCount)
+        let pipeline = Pipeline(workers: max(2, ProcessInfo.processInfo.activeProcessorCount))
+        // Whatever happens, no block is still being parsed when this returns.
+        defer { pipeline.finish() }
 
         for (fileIndex, url) in urls.enumerated() {
             let name = url.lastPathComponent
@@ -40,45 +41,32 @@ enum RecordingLoader {
                 progress((Double(fileIndex) + min(1, fraction)) / Double(urls.count))
             }
 
-            // Text accumulates in `carry`, is cut into blocks at line ends,
-            // and blocks are parsed in parallel then merged in order.
-            var carry: [UInt8] = []
-            var blocks: [[UInt8]] = []
-
-            func parseBlocks() {
-                guard !blocks.isEmpty else { return }
-                let builders = blocks.map { _ in Builder() }
-                let pending = blocks
-                DispatchQueue.concurrentPerform(iterations: pending.count) { i in
-                    pending[i].withUnsafeBytes { builders[i].ingest(block: $0) }
-                }
-                for builder in builders { master.merge(builder.take()) }
-                blocks.removeAll()
-            }
-
-            func consume(_ bytes: UnsafeRawBufferPointer) {
-                carry.append(contentsOf: bytes)
-                guard carry.count >= blockSize, let newline = carry.lastIndex(of: 0x0A) else { return }
-                blocks.append(Array(carry[...newline]))
-                carry = Array(carry[(newline + 1)...])
-                if blocks.count >= workers { parseBlocks() }
-            }
-
             if Flightradar24.isExport(url) {
                 let messages = try Flightradar24.read(url).messages
-                for message in messages { master.ingest(message: message) }
+                pipeline.finish()
+                for message in messages { pipeline.master.ingest(message: message) }
                 report(1)
                 continue
+            }
+
+            // Text accumulates in `carry` and is cut into blocks at line ends,
+            // parsed on other cores while reading goes on.
+            var carry: [UInt8] = []
+            func consume(_ bytes: UnsafeRawBufferPointer) {
+                carry.append(contentsOf: bytes.bindMemory(to: UInt8.self))
+                guard carry.count >= blockSize, let newline = carry.lastIndex(of: 0x0A) else { return }
+                pipeline.submit(Array(carry[...newline]))
+                carry.removeSubrange(...newline)
             }
             if name.lowercased().hasSuffix(".7z") {
                 try readArchive(url, consume: consume, report: report)
             } else {
                 try readFile(url, consume: consume, report: report)
             }
-            if !carry.isEmpty { blocks.append(carry) }
-            parseBlocks()
+            if !carry.isEmpty { pipeline.submit(carry) }
         }
-
+        pipeline.finish()
+        let master = pipeline.master
         var series = master.take()
         guard !series.isEmpty else { throw LoadError.empty }
         for i in series.indices { series[i].sortIfNeeded() }
@@ -166,6 +154,56 @@ enum RecordingLoader {
         return listing.split(separator: "\n").reduce(0) { sum, line in
             let fields = line.split(separator: " ", omittingEmptySubsequences: true)
             return sum + (fields.count > 4 ? Int(fields[4]) ?? 0 : 0)
+        }
+    }
+}
+
+/// Blocks parsed on all cores as they are read, and merged into `master` in
+/// file order (a target's samples stay in time order). At most two blocks
+/// per core wait or run at once, so that memory stays bounded.
+private final class Pipeline: @unchecked Sendable {
+    let master = Builder()
+    private let queue = DispatchQueue(label: "recording.parse", qos: .userInitiated, attributes: .concurrent)
+    private let group = DispatchGroup()
+    private let slots: DispatchSemaphore
+    private let lock = NSLock()
+    /// Parsed blocks not merged yet, by their order.
+    private var parsed: [Int: [Series]] = [:]
+    private var submitted = 0
+    private var merged = 0
+
+    init(workers: Int) {
+        slots = DispatchSemaphore(value: 2 * workers)
+    }
+
+    /// Called by the reading thread only.
+    func submit(_ block: [UInt8]) {
+        slots.wait()
+        let index = submitted
+        submitted += 1
+        group.enter()
+        queue.async { [self] in
+            let builder = Builder()
+            block.withUnsafeBytes { builder.ingest(block: $0) }
+            let series = builder.take()
+            lock.withLock { parsed[index] = series }
+            slots.signal()
+            group.leave()
+        }
+        mergeReady()
+    }
+
+    /// Waits for every block, and merges them all.
+    func finish() {
+        group.wait()
+        mergeReady()
+    }
+
+    /// Merges, in order, the blocks parsed so far (on the reading thread).
+    private func mergeReady() {
+        while let series = lock.withLock({ parsed.removeValue(forKey: merged) }) {
+            master.merge(series)
+            merged += 1
         }
     }
 }
