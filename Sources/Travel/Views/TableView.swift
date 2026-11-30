@@ -33,7 +33,7 @@ struct EntityTable: View {
     @AppStorage("tableShowsInterrogated") private var showsInterrogated = false
 
     private var rows: [Entity] {
-        state.entities
+        state.panelEntities
             .filter { entity in
                 switch tab {
                 case .aircraft: entity.kind == .aircraft && !entity.relayedOnly && (showsInterrogated || !entity.interrogatedOnly)
@@ -179,7 +179,7 @@ struct EntityTable: View {
         TableColumn("last message", value: \Entity.datalinkSummaryKey) { Text($0.datalinkSummaryKey) }
             .width(min: 120, ideal: 260)
         TableColumn("ago", value: \Entity.datalinkTimeKey) { entity in
-            Text(entity.lastDatalink.map { "\(Int(max(0, state.currentTime - $0.t)))s" } ?? "")
+            Text(entity.lastDatalink.map { "\(Int(max(0, state.panelTime - $0.t)))s" } ?? "")
         }
         .width(min: 40, ideal: 56)
         TableColumn("lat", value: \Entity.latitudeKey) { Text($0.latitude.map { String(format: "%.2f", $0) } ?? "") }
@@ -211,7 +211,7 @@ struct EntityTable: View {
         TableColumn("count", value: \Entity.count) { Text("\($0.count)") }
             .width(min: 40, ideal: 56)
         TableColumn("last", value: \Entity.lastSeen) { entity in
-            Text("\(Int(max(0, state.currentTime - entity.lastSeen)))s")
+            Text("\(Int(max(0, state.panelTime - entity.lastSeen)))s")
         }
         TableColumn("first", value: \Entity.firstSeen) { entity in
             Text(clockFormatter.string(from: Date(timeIntervalSince1970: entity.firstSeen)))

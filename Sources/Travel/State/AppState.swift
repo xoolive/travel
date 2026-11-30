@@ -647,12 +647,12 @@ final class AppState {
     /// The aircraft flying this flight, when it is among what is shown:
     /// by the plan's address, else by registration, else by callsign.
     func aircraft(of flight: OwnFlight) -> String? {
-        let ids = Set(entities.filter { $0.latitude != nil }.map(\.id))
+        let ids = Set(panelEntities.filter { $0.latitude != nil }.map(\.id))
         if let address = planStatus[flight.id]?.plan?.address, ids.contains(address) { return address }
         if let tail = flight.tail ?? planStatus[flight.id]?.plan?.registration,
            let address = database.address(ofRegistration: tail), ids.contains(address) { return address }
         if let callsign = flight.callsign {
-            return entities.first { $0.latitude != nil && $0.name?.uppercased() == callsign }?.id
+            return panelEntities.first { $0.latitude != nil && $0.name?.uppercased() == callsign }?.id
         }
         return nil
     }
@@ -933,6 +933,18 @@ final class AppState {
         return entities.first { $0.id == selectedID }
     }
 
+    /// What the side panel, table and plots show: `entities` and
+    /// `currentTime`, refreshed at most every `panelInterval` while playing.
+    private(set) var panelEntities: [Entity] = []
+    private(set) var panelTime = 0.0
+    @ObservationIgnored private var panelUpdated = Date.distantPast
+    static let panelInterval = 0.5
+
+    var panelSelected: Entity? {
+        guard let selectedID else { return nil }
+        return panelEntities.first { $0.id == selectedID }
+    }
+
     // MARK: Recordings
 
     /// Adds files to the sidebar and shows them.
@@ -1201,6 +1213,8 @@ final class AppState {
         self.dataset = dataset
         revision = dataset?.revision ?? 0
         entities = []
+        panelEntities = []
+        panelUpdated = .distantPast
         selectedTrack = []
         guard let dataset else { return }
         if dataset.isLive {
@@ -1281,7 +1295,8 @@ final class AppState {
             var last = ContinuousClock.now
             while !Task.isCancelled {
                 let live = self?.isLive ?? false
-                try? await Task.sleep(for: .milliseconds(live ? 500 : 100))
+                // A replay moves the map in batches every 200 ms.
+                try? await Task.sleep(for: .milliseconds(live ? 500 : 200))
                 guard let self else { return }
                 let now = ContinuousClock.now
                 let elapsed = now - last
@@ -1323,6 +1338,14 @@ final class AppState {
         entities = dataset.entities(at: currentTime)
         refreshMine()
         if let visible = withinRadioHorizon(entities) { entities = visible }
+        // The side panel, table and plots follow at most twice a second
+        // while playing: redrawing them on every tick cost more than the map.
+        let now = Date()
+        if !isPlaying || isLive || now.timeIntervalSince(panelUpdated) >= Self.panelInterval {
+            panelEntities = entities
+            panelTime = currentTime
+            panelUpdated = now
+        }
         refreshFeedCenters()
         refreshTrack()
         // On board, ground stations within the radio horizon only.

@@ -362,7 +362,7 @@ private struct DatalinkList: View {
     let messages: [DatalinkMessage]
 
     var body: some View {
-        let shown = messages.filter { $0.t <= state.currentTime }.reversed()
+        let shown = messages.filter { $0.t <= state.panelTime }.reversed()
         VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text("DATALINK")
@@ -449,7 +449,7 @@ private struct Playhead: View {
         GeometryReader { geometry in
             if let anchor = proxy.plotFrame {
                 let frame = geometry[anchor]
-                let x = proxy.position(forX: Date(timeIntervalSince1970: state.currentTime))
+                let x = proxy.position(forX: Date(timeIntervalSince1970: state.panelTime))
                 Rectangle()
                     .fill(.clear)
                     .contentShape(Rectangle())

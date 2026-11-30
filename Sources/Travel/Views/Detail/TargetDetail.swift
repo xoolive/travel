@@ -258,7 +258,7 @@ struct TargetDetail: View {
     let id: String
 
     var body: some View {
-        let entity = state.selected
+        let entity = state.panelSelected
         let kind = entity?.kind ?? state.dataset?.kind(of: id) ?? .aircraft
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -285,7 +285,7 @@ struct TargetDetail: View {
                             AuroraLine(
                                 grid: grid, position: LatLon(latitude: latitude, longitude: longitude),
                                 weather: state.spaceWeather,
-                                now: state.currentTime > 0 ? state.currentTime : Date().timeIntervalSince1970
+                                now: state.panelTime > 0 ? state.panelTime : Date().timeIntervalSince1970
                             )
                         }
                     } else {

@@ -135,9 +135,9 @@ struct SourceList: View {
     }
 
     private var summary: String {
-        let aircraft = state.entities.reduce(0) { $0 + ($1.kind == .aircraft && !$1.interrogatedOnly ? 1 : 0) }
-        let interrogated = state.entities.reduce(0) { $0 + ($1.interrogatedOnly ? 1 : 0) }
-        let ships = state.entities.reduce(0) { $0 + ($1.kind == .ship ? 1 : 0) }
+        let aircraft = state.panelEntities.reduce(0) { $0 + ($1.kind == .aircraft && !$1.interrogatedOnly ? 1 : 0) }
+        let interrogated = state.panelEntities.reduce(0) { $0 + ($1.interrogatedOnly ? 1 : 0) }
+        let ships = state.panelEntities.reduce(0) { $0 + ($1.kind == .ship ? 1 : 0) }
         return "\(aircraft) aircraft · \(ships) ships" + (interrogated > 0 ? " · \(interrogated) TCAS targets" : "")
     }
 }
