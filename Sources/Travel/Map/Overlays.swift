@@ -182,8 +182,39 @@ extension GlobeView.Coordinator {
         if !added.isEmpty { map.addAnnotations(added) }
     }
 
-    /// A teal badge with a radar glyph and the interrogator code beside it.
+    /// A teal badge with a radar glyph and the interrogator code beside it,
+    /// drawn once into a bitmap: an image with a drawing handler runs it
+    /// again each time MapKit displays it.
     static func radarImage(_ code: String, selected: Bool) -> NSImage {
+        let key = "\(code)|\(selected)"
+        if let image = radarImages[key] { return image }
+        let image = rasterized(drawnRadarImage(code, selected: selected))
+        radarImages[key] = image
+        return image
+    }
+
+    private static var radarImages: [String: NSImage] = [:]
+
+    /// The image drawn once at the screen's scale, as a bitmap.
+    static func rasterized(_ image: NSImage) -> NSImage {
+        let scale = NSScreen.main?.backingScaleFactor ?? 2
+        guard image.size.width > 0, image.size.height > 0,
+              let bitmap = NSBitmapImageRep(
+                  bitmapDataPlanes: nil, pixelsWide: Int(ceil(image.size.width * scale)),
+                  pixelsHigh: Int(ceil(image.size.height * scale)), bitsPerSample: 8, samplesPerPixel: 4,
+                  hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)
+        else { return image }
+        bitmap.size = image.size
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+        image.draw(in: NSRect(origin: .zero, size: image.size))
+        NSGraphicsContext.restoreGraphicsState()
+        let result = NSImage(size: image.size)
+        result.addRepresentation(bitmap)
+        return result
+    }
+
+    private static func drawnRadarImage(_ code: String, selected: Bool) -> NSImage {
         let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .bold)
         let text = NSAttributedString(string: code, attributes: [
             .font: font, .foregroundColor: NSColor.white,

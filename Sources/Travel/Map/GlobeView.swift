@@ -201,6 +201,9 @@ struct GlobeView: NSViewRepresentable {
         }
 
         func syncTargets(_ entities: [Entity], highlighted: Set<String>, on map: MKMapView) {
+            // Map points per screen point: moves smaller than half of one are
+            // not given to MapKit (each one is a KVO notification).
+            let step = map.visibleMapRect.size.width / max(map.bounds.width, 1) / 2
             var seen = Set<String>()
             var added: [TargetAnnotation] = []
             for entity in entities {
@@ -214,20 +217,30 @@ struct GlobeView: NSViewRepresentable {
                 } else {
                     symbol = AircraftIcons.symbol(for: entity.info.typecode)
                 }
-                let summary = HoverCard.Content(
-                    name: entity.name, flag: entity.info.flag, registration: entity.info.registration,
-                    typecode: entity.info.typecode, address: entity.id.uppercased()
-                )
                 let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
                 if let annotation = annotations[entity.id] {
-                    if annotation.coordinate.latitude != latitude || annotation.coordinate.longitude != longitude {
+                    let old = MKMapPoint(annotation.coordinate), new = MKMapPoint(coordinate)
+                    if abs(old.x - new.x) > step || abs(old.y - new.y) > step {
                         annotation.coordinate = coordinate
                     }
                     annotation.track = entity[.track]
                     annotation.symbol = symbol
-                    annotation.summary = summary
+                    // Rebuilt only when it changes: this runs for every
+                    // target on every tick.
+                    let shown = annotation.summary
+                    if shown.name != entity.name || shown.flag != entity.info.flag
+                        || shown.registration != entity.info.registration || shown.typecode != entity.info.typecode {
+                        annotation.summary = HoverCard.Content(
+                            name: entity.name, flag: entity.info.flag, registration: entity.info.registration,
+                            typecode: entity.info.typecode, address: shown.address
+                        )
+                    }
                     annotation.highlighted = highlighted.contains(entity.id)
                 } else {
+                    let summary = HoverCard.Content(
+                        name: entity.name, flag: entity.info.flag, registration: entity.info.registration,
+                        typecode: entity.info.typecode, address: entity.id.uppercased()
+                    )
                     let annotation = TargetAnnotation(
                         id: entity.id, kind: entity.kind, coordinate: coordinate,
                         track: entity[.track], symbol: symbol, summary: summary

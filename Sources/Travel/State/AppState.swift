@@ -678,10 +678,18 @@ final class AppState {
         return format
     }()
 
-    /// Seconds since 1970 of a plan time ("yyyy-MM-dd HH:mm").
+    /// Seconds since 1970 of a plan time ("yyyy-MM-dd HH:mm"). Parsed once:
+    /// the sidebar asks for the same few times on every tick.
     static func planDate(_ text: String?) -> Double? {
-        text.flatMap { planTime.date(from: String($0.prefix(16))) }?.timeIntervalSince1970
+        guard let text else { return nil }
+        let key = String(text.prefix(16))
+        if let known = planDates[key] { return known }
+        let value = planTime.date(from: key)?.timeIntervalSince1970
+        planDates[key] = value
+        return value
     }
+
+    private static var planDates: [String: Double?] = [:]
 
     /// Among the loaded plans, the one of this flight.
     private func loadedPlan(for flight: OwnFlight) -> FlightPlan? {
@@ -1370,6 +1378,8 @@ final class AppState {
         return flightPlans.first { recordingPlans.contains($0.id) }.flatMap { Airports.position(of: $0.departure) }
     }
 
+    @ObservationIgnored private var mineHorizonAltitude: (id: String, altitude: Double)?
+
     /// The entities to show on board, or nil to show them all.
     private func withinRadioHorizon(_ all: [Entity]) -> [Entity]? {
         guard Self.onBoardRadioHorizon, all.contains(where: \.relayedOnly) else { return nil }
@@ -1378,7 +1388,11 @@ final class AppState {
         if let mineID, let mine = all.first(where: { $0.id == mineID }),
            let latitude = mine.latitude, let longitude = mine.longitude {
             here = LatLon(latitude: latitude, longitude: longitude)
-            range = Self.radioHorizon(mine[.altitude] ?? 0, Self.assumedAltitude)
+            // The last altitude heard: a tick without one would shrink the
+            // range, and aircraft at its edge would come and go.
+            if let altitude = mine[.altitude] { mineHorizonAltitude = (mineID, altitude) }
+            let altitude = mineHorizonAltitude?.id == mineID ? mineHorizonAltitude?.altitude : nil
+            range = Self.radioHorizon(altitude ?? 0, Self.assumedAltitude)
         } else if let airport = departureAirport() {
             // The user's aircraft not found yet (still at the gate): from
             // the departure airport, on the ground.
