@@ -111,6 +111,8 @@ struct SourceList: View {
                 }
                 }
             }
+
+            HistorySection(state: state)
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)

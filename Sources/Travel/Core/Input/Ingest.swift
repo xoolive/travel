@@ -69,10 +69,13 @@ final class Builder {
     func ingest(line: UnsafeRawBufferPointer) {
         guard line.count > 2, let base = line.baseAddress else { return }
         let data = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: base), count: line.count, deallocator: .none)
-        guard let message = try? JSONSerialization.jsonObject(with: data) as? NSDictionary,
-              let t = number(message, "timestamp")
-        else { return }
+        guard let message = try? JSONSerialization.jsonObject(with: data) as? NSDictionary else { return }
+        ingest(message: message)
+    }
 
+    /// One decoded message, as a JSON line holds it.
+    func ingest(message: NSDictionary) {
+        guard let t = number(message, "timestamp") else { return }
         if let format = message["uf"] as? String {
             uplink(message, format: Int(format) ?? -1, t: t)
         } else if message["bearer"] is String {
@@ -110,6 +113,9 @@ final class Builder {
             ?? (message["bds20"] as? NSDictionary).flatMap { text($0, "callsign") }
         if let callsign, !callsign.contains("#") { series[i].name = callsign }
         if let squawk = text(message, "squawk") { series[i].info.squawk = squawk }
+        // Set by readers of other sources (Flightradar24), not by jet1090.
+        if let registration = text(message, "registration") { series[i].info.registration = registration }
+        if let typecode = text(message, "typecode") { series[i].info.typecode = typecode }
         if message["df"] as? String == "18" { series[i].info.isVehicle = true }
         // The strongest reception of this message, among receivers.
         if let metadata = message["metadata"] as? NSArray {

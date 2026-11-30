@@ -6,10 +6,13 @@ final class SurfaceArea: MKPolygon {
     var kind: AirportLayout.Surface.Kind = .apron
 }
 
-/// A runway, taxiway or taxilane: its centreline and width.
+/// A runway, taxiway or taxilane: its pavement at its width, or its
+/// centreline. Centrelines are separate overlays, above every pavement, so
+/// that crossing pavements do not interrupt them.
 final class SurfaceLine: MKPolyline {
     var kind: AirportLayout.Surface.Kind = .taxiway
     var width: Double = 23
+    var isCentreline = false
 }
 
 /// Pavement colours, close to Apple's dark map airports.
@@ -24,15 +27,18 @@ enum SurfaceStyle {
         }
     }
 
-    /// Drawing order, bottom first.
-    static func order(_ kind: AirportLayout.Surface.Kind) -> Int {
-        switch kind {
-        case .apron: 0
-        case .taxilane: 1
-        case .taxiway: 2
-        case .runway: 3
-        case .hangar: 4
-        case .terminal: 5
+    /// Drawing order, bottom first: taxiway centrelines above all taxiway
+    /// pavements, under runways.
+    static func order(_ kind: AirportLayout.Surface.Kind, centreline: Bool = false) -> Int {
+        switch (kind, centreline) {
+        case (.apron, _): 0
+        case (.taxilane, false): 1
+        case (.taxiway, false): 2
+        case (.taxilane, true), (.taxiway, true): 3
+        case (.runway, false): 4
+        case (.runway, true): 5
+        case (.hangar, _): 6
+        case (.terminal, _): 7
         }
     }
 }
@@ -64,12 +70,14 @@ final class SurfaceLineRenderer: MKOverlayPathRenderer {
         context.addPath(path)
         context.setLineCap(surface.kind == .runway ? .butt : .round)
         context.setLineJoin(.round)
-        context.setLineWidth(max(surface.width * perMetre, pixel))
-        context.setStrokeColor(SurfaceStyle.fill(surface.kind).cgColor)
-        context.strokePath()
+        guard surface.isCentreline else {
+            context.setLineWidth(max(surface.width * perMetre, pixel))
+            context.setStrokeColor(SurfaceStyle.fill(surface.kind).cgColor)
+            context.strokePath()
+            return
+        }
         // The centreline, once the pavement is wide enough to hold it.
         guard surface.width * perMetre > 6 * pixel else { return }
-        context.addPath(path)
         if surface.kind == .runway {
             context.setStrokeColor(NSColor(white: 0.9, alpha: 0.8).cgColor)
             context.setLineWidth(max(0.9 * perMetre, pixel))
@@ -95,20 +103,27 @@ extension GlobeView.Coordinator {
             map.removeOverlays(surfaceOverlays.removeValue(forKey: icao) ?? [])
         }
         for (icao, list) in wanted where surfaceOverlays[icao] == nil {
-            let overlays: [MKOverlay] = list
-                .sorted { SurfaceStyle.order($0.kind) < SurfaceStyle.order($1.kind) }
-                .map { surface in
-                    let coordinates = surface.points.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
-                    if surface.kind.isArea {
-                        let area = SurfaceArea(coordinates: coordinates, count: coordinates.count)
-                        area.kind = surface.kind
-                        return area
-                    }
+            var layers: [(order: Int, overlay: MKOverlay)] = []
+            for surface in list {
+                let coordinates = surface.points.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+                if surface.kind.isArea {
+                    let area = SurfaceArea(coordinates: coordinates, count: coordinates.count)
+                    area.kind = surface.kind
+                    layers.append((SurfaceStyle.order(surface.kind), area))
+                    continue
+                }
+                for centreline in [false, true] {
                     let line = SurfaceLine(coordinates: coordinates, count: coordinates.count)
                     line.kind = surface.kind
                     line.width = surface.width
-                    return line
+                    line.isCentreline = centreline
+                    layers.append((SurfaceStyle.order(surface.kind, centreline: centreline), line))
                 }
+            }
+            // A stable sort: OSM's order within a layer.
+            let overlays = layers.enumerated()
+                .sorted { ($0.element.order, $0.offset) < ($1.element.order, $1.offset) }
+                .map(\.element.overlay)
             surfaceOverlays[icao] = overlays
             // Under everything else drawn on the map, above its roads.
             map.addOverlays(overlays, level: .aboveRoads)

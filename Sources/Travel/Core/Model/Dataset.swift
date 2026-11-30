@@ -75,8 +75,13 @@ final class Dataset {
     var hasPositions: Bool { south <= north }
 
     /// The earliest position heard: where the map turns when a file opens.
-    private(set) var firstPosition: LatLon?
-    private var firstTime = Double.infinity
+    /// Positions reported by datalink (Airframes relays aircraft from the
+    /// whole world) only when nothing was heard.
+    var firstPosition: LatLon? { firstHeard ?? firstReported }
+    private var firstHeard: LatLon?
+    private var firstHeardTime = Double.infinity
+    private var firstReported: LatLon?
+    private var firstReportedTime = Double.infinity
 
     var center: LatLon {
         LatLon(latitude: (south + north) / 2, longitude: (west + east) / 2)
@@ -229,11 +234,15 @@ final class Dataset {
                          item.datalink.first?.t, item.datalink.last?.t].compactMap { $0 }
             if let first = times.min() { start = min(start, first) }
             if let last = times.max() { end = max(end, last) }
+            if let p = item.positions.min(by: { $0.t < $1.t }), p.t < firstHeardTime {
+                firstHeardTime = p.t
+                firstHeard = LatLon(latitude: p.latitude, longitude: p.longitude)
+            }
+            if let p = item.reported.min(by: { $0.t < $1.t }), p.t < firstReportedTime {
+                firstReportedTime = p.t
+                firstReported = LatLon(latitude: p.latitude, longitude: p.longitude)
+            }
             for p in item.track {
-                if p.t < firstTime {
-                    firstTime = p.t
-                    firstPosition = LatLon(latitude: p.latitude, longitude: p.longitude)
-                }
                 south = min(south, p.latitude); north = max(north, p.latitude)
                 west = min(west, p.longitude); east = max(east, p.longitude)
             }

@@ -111,13 +111,63 @@ final class AppState {
         guard !layoutRequested.contains(icao) else { return }
         layoutRequested.insert(icao)
         Task {
-            guard let layout = await AirportLayout.load(icao) else {
+            let saved = await Task.detached(priority: .utility) { AirportLayout.cached(icao) }.value
+            var layout = saved.layout
+            if !saved.fresh {
+                let activity = beginActivity("\(icao) airport layout (OpenStreetMap)")
+                do {
+                    layout = try await AirportLayout.download(icao, cached: saved.layout)
+                    endActivity(activity)
+                } catch {
+                    endActivity(activity, error: error.localizedDescription)
+                }
+            }
+            guard let layout else {
                 layoutRequested.remove(icao)  // asked again later
                 return
             }
             airportLayouts[icao] = layout
             refreshLayoutMarks()
         }
+    }
+
+    // MARK: Activity
+
+    /// Something that takes a while (a download): shown by the spinner of
+    /// the map controls while it runs, and after it when it failed.
+    struct Activity: Identifiable {
+        let id = UUID()
+        var title: String
+        var started = Date()
+        var ended: Date?
+        var error: String?
+    }
+
+    /// Running activities, and failed ones until cleared (newest last).
+    private(set) var activities: [Activity] = []
+
+    func beginActivity(_ title: String) -> UUID {
+        let activity = Activity(title: title)
+        activities.append(activity)
+        return activity.id
+    }
+
+    /// Ends an activity: forgotten when it worked, kept with its error.
+    func endActivity(_ id: UUID, error: String? = nil) {
+        guard let index = activities.firstIndex(where: { $0.id == id }) else { return }
+        if let error {
+            activities[index].ended = Date()
+            activities[index].error = error
+            // The latest 20 failures.
+            let failed = activities.filter { $0.error != nil }
+            if failed.count > 20, let oldest = failed.first { activities.removeAll { $0.id == oldest.id } }
+        } else {
+            activities.remove(at: index)
+        }
+    }
+
+    func clearFailedActivities() {
+        activities.removeAll { $0.error != nil }
     }
 
     /// The "Go to airport" panel (⇧⌘G).
@@ -414,10 +464,23 @@ final class AppState {
     /// Also, whenever they flew, those whose plan is loaded.
     var listedFlights: [OwnFlight] {
         let now = Date().timeIntervalSince1970
-        return ownFlights
+        let opened = historyFlights.values.map(\.flight).filter { past in !ownFlights.contains { $0.id == past.id } }
+        return (ownFlights + opened)
             .filter { ($0.departure <= now + Self.upcomingHorizon && $0.arrival >= now - Self.upcomingHorizon)
-                || loadedPlan(for: $0) != nil }
+                || loadedPlan(for: $0) != nil || historyFlights[$0.id] != nil }
             .sorted { $0.departure < $1.departure }
+    }
+
+    /// "🇫🇷 39BDA2 · F-HPNC · BCS3", as the side panel writes an aircraft:
+    /// the aircraft database's registration and type when it knows the
+    /// address (Flighty writes FHPNC), else those given.
+    func aircraftLine(address: String?, registration: String?, typecode: String?) -> String {
+        let address = address?.lowercased() ?? registration.flatMap { database.address(ofRegistration: $0) }
+        let record = address.flatMap { database.lookup($0) }
+        let registration = record?.registration ?? registration
+        let text = [address?.uppercased(), registration, record?.typecode ?? typecode].compactMap { $0 }.joined(separator: " · ")
+        guard let address, let flag = Countries.lookup(icao24: address, registration: registration)?.flag else { return text }
+        return "\(flag) \(text)"
     }
 
     /// Loaded plans that are none of the user's flights (in Flighty).
@@ -443,6 +506,53 @@ final class AppState {
                 try? await Task.sleep(for: .seconds(900))
             }
         }
+    }
+
+    // MARK: History
+
+    /// Flights of trips opened from History (Flighty's manual flights too),
+    /// with the aircraft that flew them when known.
+    private var historyFlights: [String: (flight: OwnFlight, aircraft: String?)] = [:]
+
+    /// Past trips by year, newest first; nil until first scanned.
+    private(set) var history: [History.Year]?
+    private(set) var isScanningHistory = false
+
+    /// Reads Flighty and the data folder again.
+    func scanHistory() {
+        guard !isScanningHistory else { return }
+        isScanningHistory = true
+        let activity = beginActivity("History: reading Flighty and \(History.folder.lastPathComponent)/")
+        Task {
+            let years = await Task.detached(priority: .utility) {
+                History.scan(flights: Flighty.ownFlights(manual: true))
+            }.value
+            history = years
+            isScanningHistory = false
+            endActivity(activity)
+        }
+    }
+
+    /// Opens what Travel can read of a past trip; says what it cannot.
+    func open(_ entry: History.Entry) {
+        let readable = entry.opened.map(\.url)
+        // Its Flighty flight, and the aircraft of its Flightradar24 track,
+        // whatever the callsign says (DLH66N for LH1101).
+        if let flight = entry.flight {
+            let tracked = entry.opened.filter { $0.kind == .flightradar24 }.compactMap(\.url).first
+                .flatMap { url in try? Flightradar24.aircraftID(url) }
+            // The trip opened last only: it is listed under Flights.
+            historyFlights = [flight.id: (flight, tracked)]
+            refreshMine()
+        }
+        if readable.isEmpty {
+            let reasons = Set(entry.problems.compactMap(\.problem)).sorted()
+            loadError = entry.files.isEmpty
+                ? "Nothing in \(History.folder.path) about \(entry.title)."
+                : "Travel cannot read the files of \(entry.title) yet: " + reasons.joined(separator: "; ") + "."
+            return
+        }
+        add(readable)
     }
 
     /// One pass of the loop above (`force`: whatever the last attempt);
@@ -508,7 +618,13 @@ final class AppState {
         status.phase = .fetching
         status.date = Date()
         planStatus[flight.id] = status
+        let activity = beginActivity("\(flight.number) \(flight.origin)–\(flight.destination) flight plan (B2B)")
         let outcome = await B2BFetch.fetch(flight, refresh: refresh)
+        switch outcome {
+        case .fetched, .indexesNotReady: endActivity(activity)
+        case .notFound: endActivity(activity, error: "Not found in B2B")
+        case .failed(let message): endActivity(activity, error: message)
+        }
         status.date = Date()
         switch outcome {
         case .fetched(let url, let cached):
@@ -709,8 +825,16 @@ final class AppState {
         var id: String?
         var flight: OwnFlight?
         let t = currentTime
-        let flying = ownFlights.filter { $0.covers(t) }
-        for candidate in flying {
+        // Trips opened from History come first: known aircraft.
+        for (candidate, aircraft) in historyFlights.values where candidate.covers(t) {
+            guard let aircraft, entities.contains(where: { $0.id == aircraft && $0.latitude != nil }) else { continue }
+            id = aircraft
+            flight = candidate
+            break
+        }
+        let historyOnly = historyFlights.values.map(\.flight).filter { past in !ownFlights.contains { $0.id == past.id } }
+        let flying = (ownFlights + historyOnly).filter { $0.covers(t) }
+        for candidate in flying where id == nil {
             guard let tail = candidate.tail, let address = database.address(ofRegistration: tail),
                   entities.contains(where: { $0.id == address && $0.latitude != nil })
             else { continue }
@@ -1125,7 +1249,8 @@ final class AppState {
 
     func togglePlayback() {
         guard let dataset, !dataset.isLive else { return }
-        if !isPlaying, currentTime >= rangeEnd { currentTime = rangeStart }
+        // At the end, it stays there: the slider goes back.
+        if !isPlaying, currentTime >= rangeEnd { return }
         isPlaying.toggle()
     }
 
@@ -1233,13 +1358,41 @@ final class AppState {
         return (LatLon(latitude: latitude, longitude: longitude), mine[.altitude] ?? 0)
     }
 
+    /// Where the user's flight around now leaves from: Flighty's (trips
+    /// opened from History too), else the plan that came with the recording.
+    private func departureAirport() -> LatLon? {
+        let t = currentTime
+        let flights = (ownFlights + historyFlights.values.map(\.flight)).filter { $0.covers(t) || abs($0.departure - t) < 6 * 3600 }
+        if let flight = flights.min(by: { abs($0.departure - t) < abs($1.departure - t) }),
+           let position = Airports.position(of: flight.origin) ?? flight.originPosition {
+            return position
+        }
+        return flightPlans.first { recordingPlans.contains($0.id) }.flatMap { Airports.position(of: $0.departure) }
+    }
+
     /// The entities to show on board, or nil to show them all.
     private func withinRadioHorizon(_ all: [Entity]) -> [Entity]? {
-        guard Self.onBoardRadioHorizon, let mineID,
-              let mine = all.first(where: { $0.id == mineID }),
-              let latitude = mine.latitude, let longitude = mine.longitude else { return nil }
-        let here = LatLon(latitude: latitude, longitude: longitude)
-        let range = Self.radioHorizon(mine[.altitude] ?? 0, Self.assumedAltitude)
+        guard Self.onBoardRadioHorizon, all.contains(where: \.relayedOnly) else { return nil }
+        let here: LatLon
+        let range: Double
+        if let mineID, let mine = all.first(where: { $0.id == mineID }),
+           let latitude = mine.latitude, let longitude = mine.longitude {
+            here = LatLon(latitude: latitude, longitude: longitude)
+            range = Self.radioHorizon(mine[.altitude] ?? 0, Self.assumedAltitude)
+        } else if let airport = departureAirport() {
+            // The user's aircraft not found yet (still at the gate): from
+            // the departure airport, on the ground.
+            here = airport
+            range = Self.radioHorizon(0, Self.assumedAltitude)
+        } else {
+            // No flight known: around what the receiver hears itself.
+            let heard = all.filter { !$0.relayedOnly && !$0.interrogatedOnly }
+                .compactMap { entity in entity.latitude.flatMap { lat in entity.longitude.map { LatLon(latitude: lat, longitude: $0) } } }
+            guard !heard.isEmpty else { return nil }
+            here = LatLon(latitude: heard.map(\.latitude).reduce(0, +) / Double(heard.count),
+                          longitude: heard.map(\.longitude).reduce(0, +) / Double(heard.count))
+            range = Self.radioHorizon(0, Self.assumedAltitude)
+        }
         return all.filter { entity in
             guard entity.relayedOnly, entity.id != selectedID else { return true }
             guard let lat = entity.latitude, let lon = entity.longitude else { return false }

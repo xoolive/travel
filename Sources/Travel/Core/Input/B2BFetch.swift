@@ -86,9 +86,14 @@ enum B2BFetch {
         return await fetch(
             callsign: callsign, departure: flight.origin, destination: flight.destination,
             eobt: eobtFormat.string(from: Date(timeIntervalSince1970: flight.departure)),
-            directory: directory(for: flight), refresh: refresh, iata: flight.number
+            directory: directory(for: flight), refresh: refresh, iata: flight.number,
+            live: flight.departure > Date().timeIntervalSince1970 - liveDays * 86_400
         )
     }
+
+    /// Flights older than this (days) are not asked of the live NM B2B
+    /// services, which keep recent flights only: the ATM Lab database alone.
+    static let liveDays = 3.0
 
     /// The same for a plan already loaded: downloaded again into the folder
     /// it came from.
@@ -98,7 +103,8 @@ enum B2BFetch {
             ?? FileManager.default.homeDirectoryForCurrentUser
         return await fetch(
             callsign: plan.callsign, departure: plan.departure, destination: plan.destination,
-            eobt: plan.eobt, directory: directory, refresh: true
+            eobt: plan.eobt, directory: directory, refresh: true,
+            live: (eobtFormat.date(from: plan.eobt)?.timeIntervalSince1970 ?? .infinity) > Date().timeIntervalSince1970 - liveDays * 86_400
         )
     }
 
@@ -106,7 +112,7 @@ enum B2BFetch {
     /// `iata` (AF7406) lets atmlab recognise the flight on NM B2B when its
     /// ATC callsign is not the airline code and number (AFR85KM).
     static func fetch(callsign: String, departure: String, destination: String, eobt: String,
-                      directory: URL, refresh: Bool, iata: String? = nil) async -> Outcome {
+                      directory: URL, refresh: Bool, iata: String? = nil, live: Bool = true) async -> Outcome {
         guard let uv else { return .failed("uv not found") }
         let process = Process()
         process.executableURL = uv
@@ -115,7 +121,7 @@ enum B2BFetch {
             "run", "-q", "--project", project.path, "atmlab", "b2b", "fetch",
             callsign, departure, destination, eobt, "--json",
             "--out-dir", directory.path,
-        ] + (refresh ? ["--refresh"] : []) + (iata.map { ["--iata", $0] } ?? [])
+        ] + (refresh ? ["--refresh"] : []) + (iata.map { ["--iata", $0] } ?? []) + (live ? [] : ["--no-live"])
         process.environment = environment
         let output = Pipe(), errors = Pipe()
         process.standardOutput = output

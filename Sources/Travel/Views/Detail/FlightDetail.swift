@@ -17,43 +17,29 @@ struct FlightDetail: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(flight.number)
-                            .font(.system(size: 30, weight: .bold, design: .rounded))
-                        Text(subtitle(plan))
-                            .font(.callout.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
-
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("SCHEDULE · FLIGHTY · UTC")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
-                        Text("\(flight.origin) → \(flight.destination)").font(.callout)
-                        let t = flight.times
-                        ForEach(Self.rows(t), id: \.0) { label, value in
-                            HStack(spacing: 6) {
-                                Text(label).foregroundStyle(.secondary).frame(width: 64, alignment: .leading)
-                                Text(value)
-                            }
-                            .font(.caption.monospacedDigit())
-                        }
-                        Text("Aircraft not received yet: no ADS-B data")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
-
-                    if let status = state.planStatus[flight.id], plan == nil {
-                        Text(Self.describe(status))
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
-                    }
+                    // As for a shown aircraft (TargetDetail): ATC callsign,
+                    // flight and cities, address · registration · type.
+                    DetailHeader(
+                        title: plan?.callsign ?? flight.callsign ?? flight.number,
+                        route: DetailHeader.route(number: flight.number, from: flight.origin, to: flight.destination),
+                        subtitle: state.aircraftLine(address: plan?.address, registration: plan?.registration ?? flight.tail,
+                                                     typecode: plan?.aircraftType ?? flight.aircraftType)
+                    )
+                    Text(state.dataset == nil ? "No recording shown" : "Aircraft not received yet: no ADS-B data")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
 
                     if let plan {
                         Divider()
                         FlightPlanView(state: state, plan: plan)
                     } else {
+                        Divider()
+                        OwnFlightView(state: state, flight: flight)
+                        if let status = state.planStatus[flight.id] {
+                            Text(Self.describe(status))
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         Button("Fetch Plan from B2B") { Task { await state.fetchPlan(for: flight) } }
                             .disabled(state.planStatus[flight.id]?.phase == .fetching)
                     }
@@ -62,40 +48,6 @@ struct FlightDetail: View {
                 .padding(.bottom, 16)
             }
         }
-    }
-
-    private func subtitle(_ plan: FlightPlan?) -> String {
-        let callsign = plan?.callsign ?? flight.callsign
-        let type = plan?.aircraftType ?? flight.aircraftType
-        let tail = flight.tail ?? plan?.registration
-        return [callsign, type, tail].compactMap { $0 }.joined(separator: " · ")
-    }
-
-    private static let format: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "en_US_POSIX")
-        formatter.timeZone = TimeZone(identifier: "UTC")
-        formatter.dateFormat = "d MMM HH:mm'Z'"
-        return formatter
-    }()
-
-    static func utc(_ t: Double) -> String { format.string(from: Date(timeIntervalSince1970: t)) }
-
-    /// Off-block and in-block (gate), take-off and landing (runway): the
-    /// actual time, else the estimated one (~), with the schedule when known.
-    static func rows(_ t: OwnFlight.Times) -> [(String, String)] {
-        func best(_ actual: Double?, _ estimated: Double?, scheduled: Double? = nil) -> String? {
-            let value = actual.map { utc($0) } ?? estimated.map { "~" + utc($0) }
-            let plan = scheduled.map { "scheduled \(format.string(from: Date(timeIntervalSince1970: $0)).split(separator: " ").last ?? "")" }
-            guard let shown = value ?? plan.map({ _ in utc(scheduled!) }) else { return nil }
-            return [shown, actual == nil && value != nil ? plan : nil].compactMap { $0 }.joined(separator: " · ")
-        }
-        return [
-            ("Off-block", best(t.offBlockActual, t.offBlockEstimated, scheduled: t.offBlockScheduled)),
-            ("Take-off", best(t.takeOffActual, t.takeOffEstimated)),
-            ("Landing", best(t.landingActual, t.landingEstimated)),
-            ("In-block", best(t.inBlockActual, t.inBlockEstimated, scheduled: t.inBlockScheduled)),
-        ].compactMap { label, value in value.map { (label, $0) } }
     }
 
     static func describe(_ status: AppState.PlanStatus) -> String {
@@ -125,14 +77,11 @@ struct PlanDetail: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(plan.callsign)
-                            .font(.system(size: 30, weight: .bold, design: .rounded))
-                        Text(subtitle)
-                            .font(.callout.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    DetailHeader(
+                        title: plan.callsign,
+                        route: DetailHeader.route(number: nil, from: plan.departure, to: plan.destination),
+                        subtitle: state.aircraftLine(address: plan.address, registration: plan.registration, typecode: plan.aircraftType)
+                    )
                     Text(state.dataset == nil ? "No recording shown" : "Aircraft not in the shown data")
                         .font(.caption)
                         .foregroundStyle(.secondary)
@@ -145,8 +94,40 @@ struct PlanDetail: View {
         }
     }
 
-    private var subtitle: String {
-        (["\(plan.departure) → \(plan.destination)"] + [plan.aircraftType, plan.registration, plan.address].compactMap { $0 })
-            .joined(separator: " · ")
+}
+
+/// The top of the side panel for a flight, shown or not: the ATC callsign,
+/// "AF7406 | Paris CDG to Toulouse", then address · registration · type.
+struct DetailHeader: View {
+    let title: String
+    let route: Text?
+    let subtitle: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(.system(size: 30, weight: .bold, design: .rounded))
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+            if let route {
+                route
+                    .font(.title3.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.7)
+            }
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .font(.callout.monospaced())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    /// Cities as Flighty names them, the separators dimmed.
+    static func route(number: String?, from origin: String, to destination: String) -> Text {
+        let cities = Text(Flighty.place(origin)) + Text(" to ").foregroundColor(.secondary) + Text(Flighty.place(destination))
+        guard let number else { return cities }
+        return Text(number) + Text(" | ").foregroundColor(.secondary) + cities
     }
 }

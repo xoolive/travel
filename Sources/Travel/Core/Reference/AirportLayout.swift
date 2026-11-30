@@ -70,17 +70,33 @@ struct AirportLayout: Sendable, Equatable {
 
     /// The cached layout, else fetched (and cached); nil when neither works.
     static func load(_ icao: String) async -> AirportLayout? {
+        let saved = cached(icao)
+        if saved.fresh { return saved.layout }
+        return (try? await download(icao, cached: saved.layout)) ?? saved.layout
+    }
+
+    /// The cached layout, and whether it is good enough not to ask OSM again.
+    static func cached(_ icao: String) -> (layout: AirportLayout?, fresh: Bool) {
         let code = icao.uppercased()
-        guard code.wholeMatch(of: #/[A-Z0-9]{4}/#) != nil else { return nil }
-        var cached: AirportLayout?
-        if let data = try? Data(contentsOf: cache(code)),
-           (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["travel_kinds"] as? String == kinds,
-           let layout = parse(data, icao: code) {
-            let age = (try? cache(code).resourceValues(forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate.map { Date().timeIntervalSince($0) } ?? 0
-            if layout.isComplete || age < retryMissing { return layout }
-            cached = layout
-        }
+        guard code.wholeMatch(of: #/[A-Z0-9]{4}/#) != nil else { return (nil, true) }
+        guard let data = try? Data(contentsOf: cache(code)),
+              (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["travel_kinds"] as? String == kinds,
+              let layout = parse(data, icao: code)
+        else { return (nil, false) }
+        let age = (try? cache(code).resourceValues(forKeys: [.contentModificationDateKey]))?
+            .contentModificationDate.map { Date().timeIntervalSince($0) } ?? 0
+        return (layout, layout.isComplete || age < retryMissing)
+    }
+
+    struct DownloadError: LocalizedError {
+        var message: String
+        var errorDescription: String? { message }
+    }
+
+    /// Asks OSM (Overpass) and caches the reply; keeps `cached` when the
+    /// reply has fewer surfaces. Throws the last problem met.
+    static func download(_ icao: String, cached: AirportLayout?) async throws -> AirportLayout {
+        let code = icao.uppercased()
         let query = """
             [out:json][timeout:90];
             area["icao"="\(code)"]->.airport;
@@ -92,6 +108,7 @@ struct AirportLayout: Sendable, Equatable {
         let body = ("data=" + (query.addingPercentEncoding(withAllowedCharacters: allowed) ?? "")).data(using: .utf8)
         // Each server in turn, three rounds, waiting longer each time.
         var reply: (Data, AirportLayout)?
+        var problem = "no reply"
         attempts: for round in 0..<3 {
             for endpoint in endpoints {
                 var request = URLRequest(url: endpoint, timeoutInterval: 120)
@@ -100,16 +117,21 @@ struct AirportLayout: Sendable, Equatable {
                 request.setValue("Travel/0.1", forHTTPHeaderField: "User-Agent")
                 request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
                 request.httpBody = body
-                if let (data, response) = try? await URLSession.shared.data(for: request),
-                   (response as? HTTPURLResponse)?.statusCode == 200,
-                   let layout = parse(data, icao: code) {
-                    reply = (data, layout)
-                    break attempts
+                do {
+                    let (data, response) = try await URLSession.shared.data(for: request)
+                    let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                    if status == 200, let layout = parse(data, icao: code) {
+                        reply = (data, layout)
+                        break attempts
+                    }
+                    problem = "\(endpoint.host ?? "Overpass"): " + (status == 200 ? "unreadable reply" : "HTTP \(status)")
+                } catch {
+                    problem = "\(endpoint.host ?? "Overpass"): \(error.localizedDescription)"
                 }
             }
-            try? await Task.sleep(for: .seconds(10 << round))
+            if round < 2 { try? await Task.sleep(for: .seconds(10 << round)) }
         }
-        guard var (data, layout) = reply else { return cached }
+        guard var (data, layout) = reply else { throw DownloadError(message: problem) }
         // Not worse than what was cached.
         if let cached, cached.surfaces.count > layout.surfaces.count {
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: cache(code).path)
@@ -178,6 +200,7 @@ struct AirportLayout: Sendable, Equatable {
         var layout = AirportLayout(icao: icao)
         var standNodes: [String: LatLon] = [:]
         var standWays: [String: LatLon] = [:]
+        var runwayPoints: [String: [LatLon]] = [:]
         for (tags, isNode, points) in items {
             guard let kind = tags["aeroway"] else { continue }
             guard let first = points.first, let last = points.last else { continue }
@@ -197,20 +220,30 @@ struct AirportLayout: Sendable, Equatable {
                 // The node is the stand; a way is its lead-in line, ending at the stand.
                 if isNode { standNodes[ref] = first } else { standWays[ref] = last }
             case "runway":
-                // 09L/27R: each designator at the end it is flown from.
-                guard let ref = tags["ref"], points.count >= 2 else { continue }
-                let ends = ref.split(separator: "/").map(String.init)
-                guard ends.count == 2 else { continue }
-                let bearing = Geo.bearing(first, last)
-                func heading(_ end: String) -> Double? { Double(end.prefix { $0.isNumber }).map { $0 * 10 } }
-                func gap(_ a: Double, _ b: Double) -> Double { abs((a - b + 540).truncatingRemainder(dividingBy: 360) - 180) }
-                // The end whose heading matches the way's direction is at its start.
-                let startFirst = (heading(ends[0]).map { gap($0, bearing) } ?? 0) <= (heading(ends[1]).map { gap($0, bearing) } ?? 180)
-                layout.runways.append(Label(name: ends[startFirst ? 0 : 1], position: first))
-                layout.runways.append(Label(name: ends[startFirst ? 1 : 0], position: last))
+                // A runway may be mapped in several ways: its ends are those of them all.
+                guard let ref = tags["ref"] else { continue }
+                runwayPoints[ref, default: []] += points
             default:
                 continue
             }
+        }
+        // 09L/27R: each designator at the end it is flown from, the points
+        // furthest apart along the runway's heading.
+        for (ref, points) in runwayPoints.sorted(by: { $0.key < $1.key }) {
+            let ends = ref.split(separator: "/").map(String.init)
+            // One designator: a runway used one way only (EDDF 18).
+            guard (1...2).contains(ends.count), let origin = points.first,
+                  let heading = Double(ends[0].prefix { $0.isNumber }).map({ $0 * 10 * .pi / 180 })
+            else { continue }
+            let scale = cos(origin.latitude * .pi / 180)
+            func along(_ point: LatLon) -> Double {
+                (point.longitude - origin.longitude) * scale * sin(heading) + (point.latitude - origin.latitude) * cos(heading)
+            }
+            guard let start = points.min(by: { along($0) < along($1) }),
+                  let end = points.max(by: { along($0) < along($1) }), start != end
+            else { continue }
+            layout.runways.append(Label(name: ends[0], position: start))
+            if ends.count == 2 { layout.runways.append(Label(name: ends[1], position: end)) }
         }
         layout.stands = standWays.merging(standNodes) { _, node in node }
             .map { Label(name: $0.key, position: $0.value) }

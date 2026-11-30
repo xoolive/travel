@@ -270,18 +270,13 @@ struct TargetDetail: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        // Not received now: the last callsign heard, else the plan's.
-                        Text(entity?.label ?? state.dataset?.name(of: id)
-                             ?? state.flightPlan(for: id, callsign: nil)?.callsign ?? id.uppercased())
-                            .font(.system(size: 30, weight: .bold, design: .rounded))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.6)
-                        Text(subtitle(entity))
-                            .font(.callout.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
-                    }
+                    // Not received now: the last callsign heard, else the plan's.
+                    DetailHeader(
+                        title: entity?.label ?? state.dataset?.name(of: id)
+                            ?? state.flightPlan(for: id, callsign: nil)?.callsign ?? id.uppercased(),
+                        route: route(entity),
+                        subtitle: subtitle(entity)
+                    )
 
                     if let entity {
                         fields(entity)
@@ -316,10 +311,35 @@ struct TargetDetail: View {
         }
     }
 
+    /// The flight number (Flighty's) and its cities, "AF7406 | Paris CDG to
+    /// Toulouse": the user's flight, else the B2B plan's airports.
+    private func route(_ entity: Entity?) -> Text? {
+        let number: String?
+        let origin: String
+        let destination: String
+        if id == state.mineID, let flight = state.mineFlight {
+            (number, origin, destination) = (flight.number, flight.origin, flight.destination)
+        } else if let plan = state.flightPlan(for: id, callsign: entity?.name ?? state.dataset?.name(of: id)) {
+            (number, origin, destination) = (nil, plan.departure, plan.destination)
+        } else {
+            return nil
+        }
+        return DetailHeader.route(number: number, from: origin, to: destination)
+    }
+
     private func subtitle(_ entity: Entity?) -> String {
+        // An aircraft: as the flight and plan cards write it.
+        if (entity?.kind ?? .aircraft) == .aircraft {
+            let own = id == state.mineID ? state.mineFlight : nil
+            let plan = entity == nil ? state.flightPlan(for: id, callsign: nil) : nil
+            return state.aircraftLine(address: id, registration: entity?.info.registration ?? plan?.registration ?? own?.tail,
+                                      typecode: entity?.info.typecode ?? plan?.aircraftType ?? own?.aircraftType)
+        }
         var parts = [id.uppercased()]
         if let entity, entity.kind == .aircraft {
-            parts.append(contentsOf: [entity.info.registration, entity.info.typecode].compactMap { $0 })
+            // Flighty's when the database does not know the aircraft (Flightradar24 tracks).
+            let own = id == state.mineID ? state.mineFlight : nil
+            parts.append(contentsOf: [entity.info.registration ?? own?.tail, entity.info.typecode ?? own?.aircraftType].compactMap { $0 })
         }
         if entity == nil, let plan = state.flightPlan(for: id, callsign: nil) {
             parts.append(contentsOf: [plan.registration, plan.aircraftType].compactMap { $0 })

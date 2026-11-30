@@ -25,7 +25,7 @@ enum RecordingLoader {
 
     static func isSupported(_ url: URL) -> Bool {
         let name = url.lastPathComponent.lowercased()
-        return suffixes.contains { name.hasSuffix($0) }
+        return suffixes.contains { name.hasSuffix($0) } || Flightradar24.isExport(url)
     }
 
     /// Blocking; call off the main thread. `progress` receives 0...1.
@@ -64,6 +64,12 @@ enum RecordingLoader {
                 if blocks.count >= workers { parseBlocks() }
             }
 
+            if Flightradar24.isExport(url) {
+                let messages = try Flightradar24.read(url).messages
+                for message in messages { master.ingest(message: message) }
+                report(1)
+                continue
+            }
             if name.lowercased().hasSuffix(".7z") {
                 try readArchive(url, consume: consume, report: report)
             } else {

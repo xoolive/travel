@@ -105,7 +105,10 @@ struct FlightPlan: Sendable, Equatable, Identifiable {
         if let saved = root["identity"] as? [String: Any] {
             identity = saved
             flight = (root["final"] as? [String: Any])?["flightData"] as? [String: Any] ?? [:]
-        } else if let live = (root["data"] as? [String: Any])?["flight"] as? [String: Any],
+        } else if let live = (root["data"] as? [String: Any])?["flight"] as? [String: Any]
+                    // A publish/subscribe message (eventType TTE, GAI…): the
+                    // flight as it was when the message was sent.
+                    ?? root["flightData"] as? [String: Any],
                   let keys = (live["flightId"] as? [String: Any])?["keys"] as? [String: Any] {
             // A reply from NM B2B: the flight as it is now, no history.
             flight = live

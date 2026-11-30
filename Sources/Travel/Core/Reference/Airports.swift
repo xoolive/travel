@@ -107,6 +107,26 @@ enum Airports {
         }
     }()
 
+    private static let byICAO: [String: Entry] = Dictionary(entries.map { ($0.icao, $0) }) { first, _ in first }
+    private static let byIATA: [String: Entry] = Dictionary(entries.compactMap { entry in entry.iata.map { ($0, entry) } }) { first, _ in first }
+
+    /// The airport of an ICAO code, else of an IATA code (Flighty gives the
+    /// IATA code of airports without an ICAO one in its data, MLH for LFSB).
+    static func entry(code: String) -> Entry? {
+        let code = code.uppercased()
+        return byICAO[code] ?? byIATA[code]
+    }
+
+    /// The closest airport to a position, if any is that close (metres).
+    static func nearest(_ position: LatLon, within distance: Double) -> Entry? {
+        let degrees = distance / 111_000 / max(0.1, cos(position.latitude * .pi / 180))
+        return entries
+            .filter { abs($0.position.latitude - position.latitude) < degrees && abs($0.position.longitude - position.longitude) < degrees }
+            .map { ($0, Geo.distance($0.position, position)) }
+            .filter { $0.1 < distance }
+            .min { $0.1 < $1.1 }?.0
+    }
+
     private struct FailableListed: Decodable {
         let value: Listed?
         init(from decoder: Decoder) throws { value = try? Listed(from: decoder) }

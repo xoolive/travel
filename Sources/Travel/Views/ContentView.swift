@@ -144,6 +144,8 @@ struct ContentView: View {
 
     private var controls: some View {
         HStack(spacing: 2) {
+            ActivityIndicator(state: state)
+
             Toggle(isOn: $showSources) {
                 Image(systemName: "sidebar.left")
             }

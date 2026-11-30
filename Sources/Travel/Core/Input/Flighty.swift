@@ -20,6 +20,7 @@ struct OwnFlight: Sendable, Equatable {
     /// Gates as Flighty gives them: often the stand.
     var departureGate: String?
     var arrivalGate: String?
+    var originPosition: LatLon?
 
     /// Gate times, best known: what timetables and B2B's EOBT refer to.
     var offBlock: Double { times.offBlockActual ?? times.offBlockEstimated ?? times.offBlockScheduled ?? departure }
@@ -67,7 +68,7 @@ enum Flighty {
                f.departureScheduleRunwayEstimated, f.departureScheduleRunwayActual,
                f.arrivalScheduleRunwayEstimated, f.arrivalScheduleRunwayActual,
                f.arrivalScheduleGateOriginal, f.arrivalScheduleGateEstimated, f.arrivalScheduleGateActual,
-               f.departureGate, f.arrivalGate
+               f.departureGate, f.arrivalGate, a.latitude, a.longitude
         FROM Flight f
         JOIN UserFlight u ON u.flightId = f.id AND u.isMyFlight = 1 AND u.deleted IS NULL
         JOIN User me ON me.remoteId = u.userId
@@ -79,7 +80,99 @@ enum Flighty {
         """
 
     /// The user's own flights; empty when Flighty is absent or unreadable.
-    static func ownFlights() -> [OwnFlight] {
+    /// Flights entered by hand in Flighty (past trips mostly): same columns,
+    /// without estimates.
+    private static let manualQuery = """
+        SELECT coalesce(l.iata, l.icao, '') || replace(f.number, char(160), ''), l.icao,
+               coalesce(a.icao, a.iata, ''), coalesce(b.icao, b.iata, ''), b.latitude, b.longitude,
+               f.equipmentTailNumber, f.equipmentIcao,
+               coalesce(f.departureScheduleRunwayActual, f.departureScheduleGateActual,
+                        f.departureScheduleGateOriginal, f.lastKnownDepartureDate),
+               coalesce(f.arrivalScheduleRunwayActual, f.arrivalScheduleGateActual,
+                        f.arrivalScheduleGateOriginal, f.lastKnownArrivalDate),
+               f.departureScheduleGateOriginal, NULL, f.departureScheduleGateActual,
+               NULL, f.departureScheduleRunwayActual,
+               NULL, f.arrivalScheduleRunwayActual,
+               f.arrivalScheduleGateOriginal, NULL, f.arrivalScheduleGateActual,
+               f.departureGate, f.arrivalGate, a.latitude, a.longitude
+        FROM ManualFlight f
+        JOIN UserManualFlight u ON u.flightId = f.id AND u.isMyFlight = 1 AND u.deleted IS NULL
+        JOIN User me ON me.remoteId = u.userId
+        JOIN Account account ON account.id = me.accountId AND account.rawKind = 'main'
+        JOIN Airport a ON a.id = f.departureAirportId
+        JOIN Airport b ON b.id = f.scheduledArrivalAirportId
+        LEFT JOIN Airline l ON l.id = f.airlineId
+        GROUP BY f.id
+        """
+
+    /// Own flights tracked by Flighty, and with `manual` those entered by hand.
+    static func ownFlights(manual: Bool = false) -> [OwnFlight] {
+        (read(query) + (manual ? read(manualQuery) : [])).sorted { $0.departure < $1.departure }
+    }
+
+    /// An airport's city, as Flighty names it ("Osaka" for KIX), and
+    /// whether the city has other main airports (then its IATA code tells
+    /// which: Paris CDG, Paris ORY).
+    struct City: Sendable {
+        var city: String
+        var iata: String?
+        var isAmbiguous: Bool
+    }
+
+    /// Flighty's airport reference (not the user's data), by ICAO and IATA
+    /// code; empty without Flighty.
+    static let cities: [String: City] = {
+        var url = URLComponents(url: database, resolvingAgainstBaseURL: false)!
+        url.scheme = "file"
+        url.queryItems = [URLQueryItem(name: "mode", value: "ro"), URLQueryItem(name: "immutable", value: "1")]
+        var connection: OpaquePointer?
+        guard FileManager.default.isReadableFile(atPath: database.path),
+              sqlite3_open_v2(url.string, &connection, SQLITE_OPEN_READONLY | SQLITE_OPEN_URI, nil) == SQLITE_OK
+        else {
+            sqlite3_close(connection)
+            return [:]
+        }
+        defer { sqlite3_close(connection) }
+        var statement: OpaquePointer?
+        let query = """
+            SELECT icao, iata, city, coalesce(countryCode, ''), coalesce(relevance, 0) FROM Airport
+            WHERE deleted IS NULL AND city IS NOT NULL AND city != ''
+            """
+        guard sqlite3_prepare_v2(connection, query, -1, &statement, nil) == SQLITE_OK else { return [:] }
+        defer { sqlite3_finalize(statement) }
+        func text(_ column: Int32) -> String? {
+            guard let bytes = sqlite3_column_text(statement, column) else { return nil }
+            let value = String(cString: bytes).trimmingCharacters(in: .whitespaces)
+            return value.isEmpty ? nil : value
+        }
+        // Main airports: what Flighty ranks among the most relevant.
+        let main = 29_000.0
+        var rows: [(icao: String?, iata: String?, city: String, country: String, main: Bool)] = []
+        var mains: [String: Int] = [:]
+        while sqlite3_step(statement) == SQLITE_ROW {
+            guard let city = text(2) else { continue }
+            let row = (icao: text(0), iata: text(1), city: city, country: text(3) ?? "", main: sqlite3_column_double(statement, 4) >= main)
+            rows.append(row)
+            if row.main && row.iata != nil { mains["\(row.city)|\(row.country)", default: 0] += 1 }
+        }
+        var result: [String: City] = [:]
+        for row in rows {
+            let city = City(city: row.city, iata: row.iata, isAmbiguous: (mains["\(row.city)|\(row.country)"] ?? 0) > 1)
+            if let icao = row.icao, result[icao] == nil { result[icao] = city }
+            if let iata = row.iata, result[iata] == nil { result[iata] = city }
+        }
+        return result
+    }()
+
+    /// "Paris CDG", "Toulouse": the city, with the IATA code when the city
+    /// has several main airports; the code itself when Flighty does not know it.
+    static func place(_ code: String) -> String {
+        guard let city = cities[code.uppercased()] else { return code }
+        guard city.isAmbiguous, let iata = city.iata else { return city.city }
+        return "\(city.city) \(iata)"
+    }
+
+    private static func read(_ query: String) -> [OwnFlight] {
         // immutable=1: never take a lock or write, even while Flighty runs.
         var url = URLComponents(url: database, resolvingAgainstBaseURL: false)!
         url.scheme = "file"
@@ -109,7 +202,7 @@ enum Flighty {
         while sqlite3_step(statement) == SQLITE_ROW {
             let departure = sqlite3_column_double(statement, 8)
             let arrival = sqlite3_column_double(statement, 9)
-            guard departure > 0, arrival > departure else { continue }
+            guard departure > 0 else { continue }
             flights.append(OwnFlight(
                 number: text(0) ?? "",
                 origin: text(2) ?? "",
@@ -120,16 +213,18 @@ enum Flighty {
                 callsign: text(1).flatMap { icao in text(0).map { icao + $0.drop { !$0.isNumber } } },
                 aircraftType: text(7),
                 departure: departure,
-                arrival: arrival,
+                arrival: max(arrival, departure),
                 times: OwnFlight.Times(
                     offBlockScheduled: time(10), offBlockEstimated: time(11), offBlockActual: time(12),
                     takeOffEstimated: time(13), takeOffActual: time(14),
                     landingEstimated: time(15), landingActual: time(16),
                     inBlockScheduled: time(17), inBlockEstimated: time(18), inBlockActual: time(19)
                 ),
-                departureGate: text(20), arrivalGate: text(21)
+                departureGate: text(20), arrivalGate: text(21),
+                originPosition: LatLon(latitude: sqlite3_column_double(statement, 22),
+                                       longitude: sqlite3_column_double(statement, 23))
             ))
         }
-        return flights.sorted { $0.departure < $1.departure }
+        return flights
     }
 }
