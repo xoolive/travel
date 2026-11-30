@@ -1335,7 +1335,9 @@ final class AppState {
 
     private func refresh() {
         guard let dataset else { return }
-        entities = dataset.entities(at: currentTime)
+        // Relayed aircraft far beyond the last horizon are not computed;
+        // the margin covers what they fly between two ticks, and more.
+        entities = dataset.entities(at: currentTime, around: lastHorizon.map { ($0.place, $0.range + 300_000) }, keep: selectedID)
         refreshMine()
         if let visible = withinRadioHorizon(entities) { entities = visible }
         // The side panel, table and plots follow at most twice a second
@@ -1403,8 +1405,12 @@ final class AppState {
 
     @ObservationIgnored private var mineHorizonAltitude: (id: String, altitude: Double)?
 
+    /// The radio horizon of the last tick: where and how far.
+    @ObservationIgnored private var lastHorizon: (place: LatLon, range: Double)?
+
     /// The entities to show on board, or nil to show them all.
     private func withinRadioHorizon(_ all: [Entity]) -> [Entity]? {
+        lastHorizon = nil
         guard Self.onBoardRadioHorizon, all.contains(where: \.relayedOnly) else { return nil }
         let here: LatLon
         let range: Double
@@ -1430,12 +1436,30 @@ final class AppState {
                           longitude: heard.map(\.longitude).reduce(0, +) / Double(heard.count))
             range = Self.radioHorizon(0, Self.assumedAltitude)
         }
-        return all.filter { entity in
+        lastHorizon = (here, range)
+        // An aircraft stays `horizonHold` seconds (wall clock) after it was
+        // last within the horizon: those at its edge would blink otherwise.
+        let now = Date()
+        var shown: [String: Date] = [:]
+        let kept = all.filter { entity in
             guard entity.relayedOnly, entity.id != selectedID else { return true }
             guard let lat = entity.latitude, let lon = entity.longitude else { return false }
-            return Geo.distance(here, LatLon(latitude: lat, longitude: lon)) <= range
+            if Geo.distance(here, LatLon(latitude: lat, longitude: lon)) <= range {
+                shown[entity.id] = now
+                return true
+            }
+            guard let since = horizonShown[entity.id], now.timeIntervalSince(since) < Self.horizonHold else { return false }
+            shown[entity.id] = since
+            return true
         }
+        horizonShown = shown
+        return kept
     }
+
+    /// Seconds a relayed aircraft stays shown after leaving the horizon.
+    static let horizonHold = 5.0
+    /// Relayed aircraft shown, and when they were last within the horizon.
+    @ObservationIgnored private var horizonShown: [String: Date] = [:]
 
     /// How long after its last interrogation an aircraft counts as
     /// interrogated: two turns of the antenna, at least 15 s.

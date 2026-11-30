@@ -393,12 +393,25 @@ final class Dataset {
     }
 
     /// Targets heard from within their timeout before `t`.
-    func entities(at t: Double) -> [Entity] {
+    /// `around`: targets known only from datalink reports (Airframes relays
+    /// the whole world) are left out when their last report is farther than
+    /// this distance (metres) from this place, except `keep`.
+    func entities(at t: Double, around: (place: LatLon, distance: Double)? = nil, keep: String? = nil) -> [Entity] {
         var result: [Entity] = []
         for item in series {
+            if let around, item.positions.isEmpty, item.id != keep, let report = Self.lastReport(item, at: t),
+               Geo.distance(around.place, LatLon(latitude: report.latitude, longitude: report.longitude)) > around.distance {
+                continue
+            }
             if let entity = entity(of: item, at: t) { result.append(entity) }
         }
         return result
+    }
+
+    /// The latest datalink position report at `t` or before.
+    private static func lastReport(_ item: Series, at t: Double) -> Position? {
+        let count = upperBound(item.reported.count) { item.reported[$0].t <= t }
+        return count > 0 ? item.reported[count - 1] : nil
     }
 
     /// Track of one target up to time `t`. Reception gaps longer than

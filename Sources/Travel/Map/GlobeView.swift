@@ -127,6 +127,8 @@ struct GlobeView: NSViewRepresentable {
         var style: GlobeStyle?
 
         var annotations: [String: TargetAnnotation] = [:]
+        /// The targets last given, for catching up after the view moved.
+        var lastTargets: (entities: [Entity], highlighted: Set<String>)?
         var selectedID: String?
         var trackOverlays: [(signature: [Double], line: MKPolyline)] = []
         var focusID: UUID?
@@ -204,6 +206,12 @@ struct GlobeView: NSViewRepresentable {
             // Map points per screen point: moves smaller than half of one are
             // not given to MapKit (each one is a KVO notification).
             let step = map.visibleMapRect.size.width / max(map.bounds.width, 1) / 2
+            // Out of view (with a margin of half the view each side), aircraft
+            // are not moved: they are when the view moves (regionDidChange).
+            let visible = map.visibleMapRect
+            let view = visible.insetBy(dx: -visible.size.width / 2, dy: -visible.size.height / 2)
+            let wholeWorld = view.size.width >= MKMapRect.world.size.width
+            lastTargets = (entities, highlighted)
             var seen = Set<String>()
             var added: [TargetAnnotation] = []
             for entity in entities {
@@ -220,7 +228,8 @@ struct GlobeView: NSViewRepresentable {
                 let coordinate = CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
                 if let annotation = annotations[entity.id] {
                     let old = MKMapPoint(annotation.coordinate), new = MKMapPoint(coordinate)
-                    if abs(old.x - new.x) > step || abs(old.y - new.y) > step {
+                    let inView = wholeWorld || view.contains(old) || view.contains(new)
+                    if inView, abs(old.x - new.x) > step || abs(old.y - new.y) > step {
                         annotation.coordinate = coordinate
                     }
                     annotation.track = entity[.track]
@@ -451,6 +460,8 @@ struct GlobeView: NSViewRepresentable {
             // Once the camera has settled, not during a gesture.
             applyStyle(to: mapView)
             syncSurfaces(surfaces, on: mapView)
+            // Aircraft left in place while out of view catch up.
+            if let lastTargets { syncTargets(lastTargets.entities, highlighted: lastTargets.highlighted, on: mapView) }
         }
     }
 }
