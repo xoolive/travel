@@ -23,6 +23,12 @@ let package = Package(
             dependencies: [.product(name: "libzstd", package: "zstd"), "Datalink"],
             path: "Sources/Travel",
             swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "TravelTests",
+            dependencies: ["Travel"],
+            path: "Tests/TravelTests",
+            swiftSettings: [.swiftLanguageMode(.v5)]
         )
     ]
 )
