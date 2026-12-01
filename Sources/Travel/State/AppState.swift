@@ -901,7 +901,7 @@ final class AppState {
             }
             refreshLayoutMarks()
         }
-        let alignment = id.flatMap { id in flight.flatMap { alignment(of: id, flight: $0, at: t) } }
+        let alignment = id.flatMap { id in flight.flatMap { self.alignment(of: id, flight: $0, at: t) } }
         if alignment != mineAlignment { mineAlignment = alignment }
         var centerline: [LatLon] = []
         // Over the aligned stretch only (at least 1 NM), so that it lies
