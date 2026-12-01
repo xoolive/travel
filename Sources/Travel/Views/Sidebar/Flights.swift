@@ -43,6 +43,10 @@ struct FlightsSection: View {
                         if let url = state.planStatus[flight.id]?.url {
                             Button("Show Plan in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                         }
+                        if state.canRemoveFromList(flight) {
+                            Divider()
+                            Button("Remove from List") { state.removeFromList(flight) }
+                        }
                     }
             }
             ForEach(state.otherPlans) { plan in
@@ -53,6 +57,8 @@ struct FlightsSection: View {
                         if let url = plan.url {
                             Button("Show Plan in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
                         }
+                        Divider()
+                        Button("Remove") { state.remove(plan) }
                     }
             }
             if state.listedFlights.isEmpty && state.otherPlans.isEmpty {

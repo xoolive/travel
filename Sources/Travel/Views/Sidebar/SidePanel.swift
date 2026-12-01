@@ -101,7 +101,8 @@ struct SourceList: View {
                     .tag(item.id)
                     .contextMenu {
                         Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
-                        Button("Remove") { state.remove(item) }
+                        let count = state.selection.contains(item.id) ? state.selection.count : 1
+                        Button(count > 1 ? "Remove \(count) Recordings" : "Remove") { state.remove(item) }
                     }
                 }
                 if state.sources.isEmpty {

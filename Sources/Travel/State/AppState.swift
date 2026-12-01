@@ -1007,9 +1007,37 @@ final class AppState {
         return candidates.filter { FileManager.default.fileExists(atPath: $0.path) }.prefix(1).map { $0 }
     }
 
+    /// Removes a recording, or all the selected ones when it is one of them.
     func remove(_ item: SourceItem) {
-        sources.removeAll { $0.id == item.id }
-        selection.remove(item.id)
+        let ids = selection.contains(item.id) ? selection : [item.id]
+        sources.removeAll { ids.contains($0.id) }
+        selection.subtract(ids)
+        // Nothing left of a trip opened from History: it leaves Flights too.
+        if sources.isEmpty { historyFlights = [:] }
+    }
+
+    /// Whether a flight listed under Flights can be removed from the list:
+    /// those around now stay (their plan is fetched).
+    func canRemoveFromList(_ flight: OwnFlight) -> Bool {
+        let now = Date().timeIntervalSince1970
+        return !(flight.departure <= now + Self.upcomingHorizon && flight.arrival >= now - Self.upcomingHorizon)
+    }
+
+    /// Takes a flight off the Flights list: forgets the History trip and
+    /// unloads the plans that listed it.
+    func removeFromList(_ flight: OwnFlight) {
+        historyFlights[flight.id] = nil
+        while let plan = loadedPlan(for: flight) { remove(plan) }
+        if selectedFlightID == flight.id { selectedFlightID = nil }
+    }
+
+    /// Unloads a flight plan.
+    func remove(_ plan: FlightPlan) {
+        flightPlans.removeAll { $0.id == plan.id }
+        planRoutes[plan.id] = nil
+        recordingPlans.remove(plan.id)
+        if selectedPlanID == plan.id { selectedPlanID = nil }
+        refreshLayoutMarks()
     }
 
     // MARK: Live sources
