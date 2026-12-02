@@ -129,11 +129,12 @@ struct HistoryRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
+                // Cancelled: struck through, not flown.
                 if !entry.title.isEmpty {
-                    Text(entry.title).fontWeight(.medium).lineLimit(1)
+                    Text(entry.title).fontWeight(.medium).lineLimit(1).strikethrough(entry.isCancelled)
                 }
                 if let origin = entry.origin, let destination = entry.destination {
-                    Text("\(origin) → \(destination)").foregroundStyle(.secondary)
+                    Text("\(origin) → \(destination)").foregroundStyle(.secondary).strikethrough(entry.isCancelled)
                 }
                 Spacer(minLength: 4)
                 // The local day at departure, as Flighty shows it.
@@ -143,6 +144,12 @@ struct HistoryRow: View {
                     .foregroundStyle(.secondary)
             }
             HStack(spacing: 4) {
+                if entry.isCancelled {
+                    Text("Cancelled")
+                        .foregroundStyle(.red)
+                        .padding(.horizontal, 4)
+                        .background(Color.red.opacity(0.15), in: RoundedRectangle(cornerRadius: 3))
+                }
                 if entry.files.isEmpty {
                     Text("Flighty only").foregroundStyle(.tertiary)
                 } else {

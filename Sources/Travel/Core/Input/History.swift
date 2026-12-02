@@ -56,6 +56,8 @@ enum History {
         var callsigns: Set<String> = []
 
         var readable: [File] { files.filter { $0.isReadable && !$0.isArchive } }
+        /// Cancelled in Flighty: not flown.
+        var isCancelled: Bool { flight?.isCancelled == true }
 
         /// What opening the trip loads: Flightradar24 too (it only fills the
         /// recording's gaps), and NM plans by the AA… identifier (publish/subscribe, later)
@@ -98,8 +100,6 @@ enum History {
         let files = listFiles(in: folder)
         // Where each flight's airports are, for comparing cities.
         var places: [String: (LatLon?, LatLon?)] = [:]
-        // A cancelled flight was not flown (Flighty keeps it).
-        let flights = flights.filter { !$0.isCancelled }
         var entries = flights.map { flight in
             Entry(id: "flighty \(flight.number) \(flight.departure)", date: flight.offBlock, title: flight.number,
                   origin: Airports.entry(code: flight.origin)?.icao ?? flight.origin,
@@ -156,6 +156,9 @@ enum History {
             groups[key]?.callsigns.formUnion(orphan.callsigns)
             if groups[key]?.title.isEmpty == true, let number = orphan.number { groups[key]?.title = number }
         }
+        // A cancelled flight was not flown: shown only when files tell about
+        // it (a plan filed before), and marked so.
+        entries.removeAll { $0.flight?.isCancelled == true && $0.files.isEmpty }
         entries += groups.values
         for index in entries.indices {
             // Raw frames and pickles are a gap only without decoded ADS-B.
