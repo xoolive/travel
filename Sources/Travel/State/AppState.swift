@@ -1122,6 +1122,12 @@ final class AppState {
         if persist { persistLiveSources() }
     }
 
+    /// Reorders the sources, dragged in the sidebar; the order is kept.
+    func moveLiveSources(from offsets: IndexSet, to destination: Int) {
+        liveSources.move(fromOffsets: offsets, toOffset: destination)
+        persistLiveSources()
+    }
+
     func remove(_ source: LiveSource) {
         stop(source)
         liveSources.removeAll { $0.id == source.id }

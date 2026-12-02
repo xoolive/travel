@@ -74,6 +74,7 @@ struct SourceList: View {
                     LiveRow(state: state, source: source) { draft = source }
                         .tag(AppState.tag(source))
                 }
+                .onMove { state.moveLiveSources(from: $0, to: $1) }
                 if state.liveSources.isEmpty {
                     Text("No live source")
                         .font(.callout)
