@@ -40,8 +40,13 @@ struct FlightDetail: View {
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                         }
-                        Button("Fetch Plan from B2B") { Task { await state.fetchPlan(for: flight) } }
-                            .disabled(state.planStatus[flight.id]?.phase == .fetching)
+                        // Recent or upcoming flights only: older ones are rarely in
+                        // the ATM Lab database, and NM B2B keeps a few days
+                        // (the row's menu still offers it).
+                        if flight.departure > Date().timeIntervalSince1970 - B2BFetch.liveDays * 86_400 {
+                            Button("Fetch Plan from B2B") { Task { await state.fetchPlan(for: flight) } }
+                                .disabled(state.planStatus[flight.id]?.phase == .fetching)
+                        }
                     }
                 }
                 .padding(.horizontal, 16)

@@ -20,6 +20,8 @@ struct TrackSegment: Sendable, Equatable {
     var isGap: Bool
     /// Set on the extra segments drawn over the track where turbulence was measured.
     var mark: Mark?
+    /// From another source (Flightradar24), where the recording has nothing.
+    var isExternal = false
 }
 
 /// An event placed on the selected aircraft's track.

@@ -128,6 +128,20 @@ final class Builder {
             series[i].replies.append(InterrogatorReply(t: t, code: code))
         }
 
+        // Another source (Flightradar24): kept apart until the recording's
+        // gaps are known (Series.fillGaps).
+        if message["travel_external"] != nil {
+            if let latitude = number(message, "latitude"), let longitude = number(message, "longitude") {
+                series[i].external.append(Position(t: t, latitude: latitude, longitude: longitude, external: true))
+            }
+            for (key, channel) in Self.aircraftChannels {
+                if let value = number(message, key) {
+                    series[i].externalChannels[channel.rawValue, default: []].append(Sample(t: t, v: value))
+                }
+            }
+            return
+        }
+
         if let latitude = number(message, "latitude"), let longitude = number(message, "longitude") {
             let surface = message["bds"] as? String == "06"
             series[i].positions.append(Position(t: t, latitude: latitude, longitude: longitude, surface: surface))

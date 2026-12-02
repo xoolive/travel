@@ -69,7 +69,10 @@ enum RecordingLoader {
         let master = pipeline.master
         var series = master.take()
         guard !series.isEmpty else { throw LoadError.empty }
-        for i in series.indices { series[i].sortIfNeeded() }
+        for i in series.indices {
+            series[i].sortIfNeeded()
+            series[i].fillGaps()
+        }
         return series
     }
 

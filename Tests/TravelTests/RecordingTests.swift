@@ -65,3 +65,64 @@ func temporaryFile(_ name: String, _ text: String) throws -> URL {
         #expect(flight.messages.first?["timestamp"] as? Double == 1_543_259_326)
     }
 }
+
+@Suite struct ExternalSourceTests {
+    /// Flightradar24 fills before, after and in the gaps of a recording,
+    /// never where the recording has positions.
+    @Test func flightradar24FillsGapsOnly() throws {
+        var recorded: [String] = []
+        // Recorded: 0–100 s and 300–400 s, every second.
+        for t in Array(0...100) + Array(300...400) {
+            recorded.append(#"{"timestamp":\#(1_788_430_000 + t),"icao24":"4601f6","df":"17","bds":"05","altitude":15000,"latitude":\#(60 + Double(t) * 1e-4),"longitude":25.0}"#)
+        }
+        let recording = try temporaryFile("rec.jsonl", recorded.joined(separator: "\n") + "\n")
+        // Flightradar24: every 10 s from -50 to 500 s.
+        let points = stride(from: -50, through: 500, by: 10).map { t in
+            #"{"latitude":\#(60.5 + Double(t) * 1e-4),"longitude":25.5,"altitude":{"feet":14000},"speed":{"kts":250},"verticalSpeed":{"fpm":0},"heading":180,"squawk":"0","timestamp":\#(1_788_430_000 + t)}"#
+        }.joined(separator: ",")
+        let fr24 = try temporaryFile("20260903_AY1047_EFHK_EETU_(417c6ef2).json", """
+            {"identification":{"id":"417c6ef2","number":{"default":"AY1047"},"callsign":"FIN8NP"},
+             "aircraft":{"identification":{"modes":"4601F6","registration":"OH-ATI"},"model":{"code":"AT75"}},
+             "airport":{"origin":{"code":{"icao":"EFHK"}},"destination":{"code":{"icao":"EETU"}}},
+             "track":[\(points)]}
+            """)
+        let series = try RecordingLoader.load([recording, fr24]) { _ in }
+        let aircraft = try #require(series.first { $0.id == "4601f6" })
+        let external = aircraft.positions.filter(\.external).map { Int($0.t - 1_788_430_000) }
+        // More than 30 s from any recorded position only.
+        #expect(external == [-50, -40, 140, 150, 160, 170, 180, 190, 200, 210, 220, 230, 240, 250, 260, 440, 450, 460, 470, 480, 490, 500])
+        #expect(aircraft.positions.filter { !$0.external }.count == 202)
+        #expect(zip(aircraft.positions, aircraft.positions.dropFirst()).allSatisfy { $0.t <= $1.t })
+    }
+}
+
+@Suite struct ExternalDelayTests {
+    /// Flightradar24 times 20 s late: measured on the climb, taken off.
+    @Test func delayIsMeasuredOnAltitude() {
+        var series = Series(id: "484cc3", kind: .aircraft)
+        let altitude = Channel.altitude.rawValue
+        // Recorded (Mode S only): climbing 2,000 ft a minute, then level.
+        for t in stride(from: 0.0, through: 1800, by: 2) {
+            series.channels[altitude].append(Sample(t: t, v: min(1500 + t * 33.3, 36_000)))
+        }
+        // Flightradar24: the same profile, stamped 20 s late, every 15 s.
+        for t in stride(from: 0.0, through: 1800, by: 15) {
+            series.externalChannels[altitude, default: []].append(Sample(t: t + 20, v: min(1500 + t * 33.3, 36_000)))
+            series.external.append(Position(t: t + 20, latitude: 52, longitude: 4.7, external: true))
+        }
+        #expect(series.measureExternalDelay() == 20)
+        series.fillGaps()
+        #expect(series.externalDelay == 20)
+        // No recorded position: every Flightradar24 point is kept, on time.
+        #expect(series.positions.first?.t == 0)
+    }
+
+    /// Without recorded altitudes nothing is shifted.
+    @Test func noAltitudeNoShift() {
+        var series = Series(id: "abc123", kind: .aircraft)
+        series.external = [Position(t: 100, latitude: 1, longitude: 1, external: true)]
+        series.fillGaps()
+        #expect(series.externalDelay == nil)
+        #expect(series.positions.map(\.t) == [100])
+    }
+}

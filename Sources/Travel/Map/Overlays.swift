@@ -18,7 +18,7 @@ extension GlobeView.Coordinator {
             while start < segment.points.count - 1 {
                 let end = min(start + Self.chunkSize, segment.points.count - 1)
                 // Chunks share their boundary point, so the line is unbroken.
-                track.append(TrackSegment(points: Array(segment.points[start...end]), isGap: false))
+                track.append(TrackSegment(points: Array(segment.points[start...end]), isGap: false, isExternal: segment.isExternal))
                 start = end
             }
         }
@@ -29,6 +29,7 @@ extension GlobeView.Coordinator {
                 segment.points.last?.timestamp ?? 0,
                 segment.isGap ? 1 : 0,
                 segment.mark == nil ? 0 : (segment.mark == .turbulent ? 2 : 1),
+                segment.isExternal ? 1 : 0,
             ]
             if i < trackOverlays.count {
                 if trackOverlays[i].signature == signature { continue }
@@ -41,7 +42,7 @@ extension GlobeView.Coordinator {
             let line: MKPolyline = segment.isGap
                 ? MKGeodesicPolyline(coordinates: coordinates, count: coordinates.count)
                 : MKPolyline(coordinates: coordinates, count: coordinates.count)
-            line.title = segment.isGap ? Self.gapTitle : nil
+            line.title = segment.isGap ? Self.gapTitle : segment.isExternal ? Self.externalTitle : nil
             if let mark = segment.mark { line.title = mark == .turbulent ? Self.turbulentTitle : Self.aboveTitle }
             map.addOverlay(line, level: .aboveLabels)
             if i < trackOverlays.count {
@@ -114,6 +115,8 @@ extension GlobeView.Coordinator {
     // MARK: Flight plans
 
     static let planTitle = "plan"
+    /// Track stretches from another source (Flightradar24).
+    static let externalTitle = "track-external"
 
     /// Filed SIDs and STARs replaced by B2B's.
     static let filedPlanTitle = "plan-filed"

@@ -399,6 +399,12 @@ struct GlobeView: NSViewRepresentable {
                 renderer.lineDashPattern = [2, 9]
                 renderer.strokeColor = NSColor.systemYellow.withAlphaComponent(0.75)
             }
+            // Filled from Flightradar24: thinner and dashed, below the recording's quality.
+            if line.title == Self.externalTitle {
+                renderer.lineWidth = 1.8
+                renderer.lineDashPattern = [6, 4]
+                renderer.strokeColor = NSColor.systemYellow.withAlphaComponent(0.85)
+            }
             if line.title == Self.aboveTitle || line.title == Self.turbulentTitle {
                 renderer.strokeColor = line.title == Self.turbulentTitle ? .systemRed : .systemOrange
                 renderer.lineWidth = 6

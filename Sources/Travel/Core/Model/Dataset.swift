@@ -434,7 +434,16 @@ final class Dataset {
                 segments.append(TrackSegment(points: [point(previous), point(first)], isGap: true))
             }
             let shown = Self.upperBound(run.count) { run[$0].t <= t }
-            segments.append(TrackSegment(points: run[..<shown].map(point), isGap: false))
+            // Stretches from another source apart, sharing their ends with
+            // the recorded ones so that the line is unbroken.
+            var start = 0
+            while start < shown {
+                var end = start + 1
+                while end < shown, run[end].external == run[start].external { end += 1 }
+                let points = run[start..<min(end + 1, shown)].map(point)
+                segments.append(TrackSegment(points: points, isGap: false, isExternal: run[start].external))
+                start = end
+            }
             guard shown == run.count else { break }
             previous = run.last
         }
@@ -790,7 +799,9 @@ final class Dataset {
             relayed: item.relayedCount > 0,
             relayedOnly: item.relayedCount > 0 && item.positions.isEmpty,
             datalinkCount: messages,
-            lastDatalink: messages > 0 ? item.datalink[messages - 1] : nil
+            lastDatalink: messages > 0 ? item.datalink[messages - 1] : nil,
+            externalPosition: after > 0 && positions[after - 1].external,
+            externalDelay: item.externalDelay
         )
     }
 

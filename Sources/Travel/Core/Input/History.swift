@@ -54,12 +54,11 @@ enum History {
 
         var readable: [File] { files.filter { $0.isReadable && !$0.isArchive } }
 
-        /// What opening the trip loads: Flightradar24 only without ADS-B,
-        /// and NM plans by the AA… identifier (publish/subscribe, later)
+        /// What opening the trip loads: Flightradar24 too (it only fills the
+        /// recording's gaps), and NM plans by the AA… identifier (publish/subscribe, later)
         /// rather than AT… (a reply) when both exist.
         var opened: [File] {
             var files = readable
-            if files.contains(where: { $0.kind == .adsb }) { files.removeAll { $0.kind == .flightradar24 } }
             func identifier(_ file: File) -> String? {
                 file.url.lastPathComponent.firstMatch(of: #/_(A[AT])\d{8}_/#).map { String($0.1) }
             }

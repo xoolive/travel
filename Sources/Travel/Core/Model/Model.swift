@@ -36,6 +36,8 @@ struct Position: Sendable {
     var longitude: Double
     /// From a surface position message (BDS 0,6): the aircraft is on the ground.
     var surface = false
+    /// From another source (Flightradar24), filling a gap of the recording.
+    var external = false
 }
 
 /// Slow-changing text attributes; the latest value wins.
@@ -92,6 +94,13 @@ struct Series: Sendable {
     var reported: [Position] = []
     /// Messages relayed by Airframes.io (not received here).
     var relayedCount = 0
+    /// Positions and values from another source (Flightradar24), until
+    /// `fillGaps` keeps those where the recording has none.
+    var external: [Position] = []
+    var externalChannels: [Int: [Sample]] = [:]
+    /// Seconds the other source was late, measured on altitude and taken
+    /// off its times (Flightradar24 lags 15 to 25 s); nil when not measured.
+    var externalDelay: Double?
     /// Ground stations heard, on the series `Series.groundStations` only.
     var stations: [StationReport] = []
 
@@ -129,6 +138,59 @@ struct Series: Sendable {
         join(&activity, other.activity) { $0 }
         join(&positions, other.positions, \.t)
         for i in channels.indices { join(&channels[i], other.channels[i], \.t) }
+        join(&external, other.external, \.t)
+        for (c, samples) in other.externalChannels { join(&externalChannels[c, default: []], samples, \.t) }
+    }
+
+    /// Seconds without a recorded position (or value) before another
+    /// source's are used.
+    static let externalGap = 30.0
+
+    /// Keeps, from the other source, what falls where the recording has
+    /// nothing within `externalGap` seconds: before it, after it, in its
+    /// gaps. The recording always wins. Call once loaded and sorted.
+    mutating func fillGaps() {
+        guard !external.isEmpty || !externalChannels.isEmpty else { return }
+        if let delay = measureExternalDelay(), delay != 0 {
+            externalDelay = delay
+            external = external.map { point in
+                var point = point
+                point.t -= delay
+                return point
+            }
+            for (c, samples) in externalChannels {
+                externalChannels[c] = samples.map { Sample(t: $0.t - delay, v: $0.v) }
+            }
+        }
+        func uncovered(_ t: Double, _ times: [Double]) -> Bool {
+            var low = 0, high = times.count
+            while low < high {
+                let mid = (low + high) / 2
+                if times[mid] < t { low = mid + 1 } else { high = mid }
+            }
+            let after = low < times.count ? times[low] - t : .infinity
+            let before = low > 0 ? t - times[low - 1] : .infinity
+            return min(after, before) > Self.externalGap
+        }
+        let recorded = positions.map(\.t)
+        let fill = external.filter { uncovered($0.t, recorded) }.map { point -> Position in
+            var point = point
+            point.external = true
+            return point
+        }
+        if !fill.isEmpty {
+            positions.append(contentsOf: fill)
+            positions.sort { $0.t < $1.t }
+        }
+        for (c, samples) in externalChannels {
+            let times = channels[c].map(\.t)
+            let kept = samples.filter { uncovered($0.t, times) }
+            guard !kept.isEmpty else { continue }
+            channels[c].append(contentsOf: kept)
+            channels[c].sort { $0.t < $1.t }
+        }
+        external = []
+        externalChannels = [:]
     }
 
     /// Drops messages present twice, once from a recording and once received
@@ -162,6 +224,43 @@ struct Series: Sendable {
         for i in channels.indices { dedupe(&channels[i], \.t, ==) }
     }
 
+    /// How late the other source is, in seconds: the shift (within 90 s)
+    /// that best lays its altitudes on the recorded ones, airborne only.
+    /// Nil without enough altitudes in both, or no clear improvement.
+    func measureExternalDelay() -> Double? {
+        let channel = Channel.altitude.rawValue
+        let recorded = channels[channel].filter { $0.v > 1000 }
+        guard let theirs = externalChannels[channel]?.filter({ $0.v > 1000 }), theirs.count >= 20, recorded.count >= 20 else { return nil }
+        let times = recorded.map(\.t)
+        /// Median |difference| when their times are moved `shift` earlier.
+        func mismatch(_ shift: Double) -> (median: Double, count: Int)? {
+            var differences: [Double] = []
+            for sample in theirs {
+                let t = sample.t - shift
+                var low = 0, high = times.count
+                while low < high {
+                    let mid = (low + high) / 2
+                    if times[mid] < t { low = mid + 1 } else { high = mid }
+                }
+                guard low > 0, low < times.count, times[low] - times[low - 1] < 30 else { continue }
+                // Between the two recorded altitudes around that time.
+                let a = recorded[low - 1], b = recorded[low]
+                let value = a.v + (b.v - a.v) * (t - a.t) / max(b.t - a.t, 0.001)
+                differences.append(abs(value - sample.v))
+            }
+            guard differences.count >= 20 else { return nil }
+            differences.sort()
+            return (differences[differences.count / 2], differences.count)
+        }
+        guard let none = mismatch(0) else { return nil }
+        var best = (shift: 0.0, median: none.median)
+        for shift in stride(from: -90.0, through: 90.0, by: 1.0) {
+            if let score = mismatch(shift), score.median < best.median { best = (shift, score.median) }
+        }
+        // Only a clear gain: level flight says nothing about time.
+        return best.median < none.median * 0.5 && none.median - best.median > 50 ? best.shift : nil
+    }
+
     /// Restores time order after merging files that overlap or arrive unordered.
     mutating func sortIfNeeded() {
         if !zip(activity, activity.dropFirst()).allSatisfy({ $0 <= $1 }) { activity.sort() }
@@ -169,6 +268,7 @@ struct Series: Sendable {
         if !zip(datalink, datalink.dropFirst()).allSatisfy({ $0.t <= $1.t }) { datalink.sort { $0.t < $1.t } }
         if !zip(replies, replies.dropFirst()).allSatisfy({ $0.t <= $1.t }) { replies.sort { $0.t < $1.t } }
         if !zip(positions, positions.dropFirst()).allSatisfy({ $0.t <= $1.t }) { positions.sort { $0.t < $1.t } }
+        if !zip(external, external.dropFirst()).allSatisfy({ $0.t <= $1.t }) { external.sort { $0.t < $1.t } }
         if !zip(reported, reported.dropFirst()).allSatisfy({ $0.t <= $1.t }) { reported.sort { $0.t < $1.t } }
         for i in channels.indices
         where !zip(channels[i], channels[i].dropFirst()).allSatisfy({ $0.t <= $1.t }) {
@@ -202,6 +302,10 @@ struct Entity: Identifiable, Sendable, Equatable {
     /// Datalink messages so far (received or relayed), and the latest one.
     var datalinkCount = 0
     var lastDatalink: DatalinkMessage?
+    /// The position comes from another source (Flightradar24), not the recording.
+    var externalPosition = false
+    /// Seconds taken off that source's times (`Series.externalDelay`).
+    var externalDelay: Double?
 
     subscript(channel: Channel) -> Double? {
         let value = values[channel.rawValue]

@@ -62,6 +62,8 @@ enum Flightradar24 {
         let id = aircraftID(flight, url: url)
         for case let message as NSMutableDictionary in flight.messages {
             message["icao24"] = id
+            // Lower quality than a recording: only fills its gaps.
+            message["travel_external"] = true
             if let registration = flight.registration { message["registration"] = registration }
             if let typecode = flight.typecode { message["typecode"] = typecode }
         }

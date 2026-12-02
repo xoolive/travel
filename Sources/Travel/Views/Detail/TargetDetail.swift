@@ -280,6 +280,13 @@ struct TargetDetail: View {
 
                     if let entity {
                         fields(entity)
+                        if entity.externalPosition {
+                            Label("From Flightradar24: not in the recording here"
+                                  + (entity.externalDelay.map { ", \(Int($0)) s delay corrected" } ?? ""),
+                                  systemImage: "antenna.radiowaves.left.and.right.slash")
+                                .font(.caption)
+                                .foregroundStyle(.secondary)
+                        }
                         if state.showsAurora, let grid = state.aurora, entity.kind == .aircraft,
                            let latitude = entity.latitude, let longitude = entity.longitude {
                             AuroraLine(
