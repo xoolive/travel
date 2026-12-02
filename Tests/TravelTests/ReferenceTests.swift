@@ -60,3 +60,33 @@ import Testing
         #expect(abs(range - 230) < 1)
     }
 }
+
+@Suite struct HistoryFilterTests {
+    private let years = [
+        History.Year(year: 2026, entries: [
+            History.Entry(id: "a", date: 0, title: "KL1300", origin: "LFBO", destination: "EHAM", fromFlighty: true, files: [],
+                          callsigns: ["KLM62E"]),
+            History.Entry(id: "b", date: 0, title: "KL1309", origin: "EHAM", destination: "LFBO", fromFlighty: true, files: []),
+        ]),
+        History.Year(year: 2019, entries: [
+            History.Entry(id: "c", date: 0, title: "AF292", origin: "LFPG", destination: "RJBB", fromFlighty: true, files: []),
+        ]),
+        History.Year(year: 2018, entries: [
+            History.Entry(id: "d", date: 0, title: "SK1234", origin: "ESSL", destination: "ESSA", fromFlighty: true, files: []),
+        ]),
+    ]
+
+    private func ids(_ query: String) -> [String] { History.filter(years, query).flatMap(\.entries).map(\.id) }
+
+    @Test func airport() { #expect(ids("lfbo") == ["a", "b"]) }
+    @Test func route() { #expect(ids("EHAM-LFBO") == ["b"]) }
+    @Test func flightNumber() { #expect(ids("AF29") == ["c"]) }
+    @Test func emptyYearsAreLeftOut() { #expect(History.filter(years, "RJBB").map(\.year) == [2019]) }
+    @Test func nothingTyped() { #expect(ids(" ") == ["a", "b", "c", "d"]) }
+    @Test func icaoPrefix() {
+        #expect(ids("LF") == ["a", "b", "c"])
+        #expect(ids("es") == ["d"])
+    }
+    @Test func routeByPrefixes() { #expect(ids("LF-EH") == ["a"]) }
+    @Test func callsign() { #expect(ids("KLM62") == ["a"]) }
+}

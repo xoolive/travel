@@ -24,6 +24,21 @@ struct OwnFlight: Sendable, Equatable {
     /// The departure airport's time zone: Flighty's dates are local there
     /// (a flight entered by hand without times is at local midnight).
     var originTimeZone: TimeZone?
+    var isCancelled = false
+
+    /// Entered by hand with a date only: Flighty stores local midnight at the
+    /// departure airport, and no other time.
+    var isDateOnly: Bool {
+        let t = times
+        guard let scheduled = t.offBlockScheduled, let zone = originTimeZone,
+              [t.offBlockEstimated, t.offBlockActual, t.takeOffEstimated, t.takeOffActual, t.landingEstimated,
+               t.landingActual, t.inBlockScheduled, t.inBlockEstimated, t.inBlockActual].allSatisfy({ $0 == nil })
+        else { return false }
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = zone
+        let date = Date(timeIntervalSince1970: scheduled)
+        return calendar.startOfDay(for: date) == date
+    }
 
     /// Gate times, best known: what timetables and B2B's EOBT refer to.
     var offBlock: Double { times.offBlockActual ?? times.offBlockEstimated ?? times.offBlockScheduled ?? departure }
@@ -71,7 +86,7 @@ enum Flighty {
                f.departureScheduleRunwayEstimated, f.departureScheduleRunwayActual,
                f.arrivalScheduleRunwayEstimated, f.arrivalScheduleRunwayActual,
                f.arrivalScheduleGateOriginal, f.arrivalScheduleGateEstimated, f.arrivalScheduleGateActual,
-               f.departureGate, f.arrivalGate, a.latitude, a.longitude, a.timeZoneIdentifier
+               f.departureGate, f.arrivalGate, a.latitude, a.longitude, a.timeZoneIdentifier, coalesce(f.isCancelled, 0)
         FROM Flight f
         JOIN UserFlight u ON u.flightId = f.id AND u.isMyFlight = 1 AND u.deleted IS NULL
         JOIN User me ON me.remoteId = u.userId
@@ -97,7 +112,7 @@ enum Flighty {
                NULL, f.departureScheduleRunwayActual,
                NULL, f.arrivalScheduleRunwayActual,
                f.arrivalScheduleGateOriginal, NULL, f.arrivalScheduleGateActual,
-               f.departureGate, f.arrivalGate, a.latitude, a.longitude, a.timeZoneIdentifier
+               f.departureGate, f.arrivalGate, a.latitude, a.longitude, a.timeZoneIdentifier, coalesce(f.isCancelled, 0)
         FROM ManualFlight f
         JOIN UserManualFlight u ON u.flightId = f.id AND u.isMyFlight = 1 AND u.deleted IS NULL
         JOIN User me ON me.remoteId = u.userId
@@ -226,7 +241,8 @@ enum Flighty {
                 departureGate: text(20), arrivalGate: text(21),
                 originPosition: LatLon(latitude: sqlite3_column_double(statement, 22),
                                        longitude: sqlite3_column_double(statement, 23)),
-                originTimeZone: text(24).flatMap(TimeZone.init(identifier:))
+                originTimeZone: text(24).flatMap(TimeZone.init(identifier:)),
+                isCancelled: sqlite3_column_int(statement, 25) != 0
             ))
         }
         return flights

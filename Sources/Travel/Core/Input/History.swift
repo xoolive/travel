@@ -51,6 +51,9 @@ enum History {
         var files: [File]
         /// The Flighty flight, when the trip is one.
         var flight: OwnFlight?
+        /// Callsigns known for the trip: Flighty's, and those in its plans
+        /// and file names (KLM62E), for the filter.
+        var callsigns: Set<String> = []
 
         var readable: [File] { files.filter { $0.isReadable && !$0.isArchive } }
 
@@ -95,11 +98,14 @@ enum History {
         let files = listFiles(in: folder)
         // Where each flight's airports are, for comparing cities.
         var places: [String: (LatLon?, LatLon?)] = [:]
+        // A cancelled flight was not flown (Flighty keeps it).
+        let flights = flights.filter { !$0.isCancelled }
         var entries = flights.map { flight in
             Entry(id: "flighty \(flight.number) \(flight.departure)", date: flight.offBlock, title: flight.number,
                   origin: Airports.entry(code: flight.origin)?.icao ?? flight.origin,
                   destination: Airports.entry(code: flight.destination)?.icao ?? flight.destination,
-                  fromFlighty: true, files: [], flight: flight, timeZone: flight.originTimeZone)
+                  fromFlighty: true, files: [], flight: flight,
+                  callsigns: Set([flight.callsign].compactMap { $0 }), timeZone: flight.originTimeZone)
         }
         for (entry, flight) in zip(entries, flights) {
             places[entry.id] = (Airports.entry(code: flight.origin)?.position ?? flight.originPosition,
@@ -129,7 +135,12 @@ enum History {
                     : file.tokens.contains(entry.title)
                 if matches { best = (index, distance) }
             }
-            if let best { entries[best.index].files.append(file.file) } else { orphans.append(file) }
+            if let best {
+                entries[best.index].files.append(file.file)
+                entries[best.index].callsigns.formUnion(file.callsigns)
+            } else {
+                orphans.append(file)
+            }
         }
         // The others, grouped by day and airports (or by the rest of the name).
         var groups: [String: Entry] = [:]
@@ -142,6 +153,7 @@ enum History {
                                     origin: pair?[0], destination: pair?[1], fromFlighty: false, files: [])
             }
             groups[key]?.files.append(orphan.file)
+            groups[key]?.callsigns.formUnion(orphan.callsigns)
             if groups[key]?.title.isEmpty == true, let number = orphan.number { groups[key]?.title = number }
         }
         entries += groups.values
@@ -159,6 +171,40 @@ enum History {
             .sorted { $0.year > $1.year }
     }
 
+    // MARK: Filter
+
+    /// The trips matching what is typed, ignoring case:
+    /// - an airport by the start of its ICAO code ("LF": French airports,
+    ///   "LFBO") or by its IATA code ("TLS");
+    /// - a route, in its direction ("EHAM-LFBO", "LF ES", "AMS TLS");
+    /// - a flight number or callsign, by its start ("AF", "KLM62"), or
+    ///   anywhere when it has digits ("1300").
+    /// Empty: everything.
+    static func filter(_ years: [Year], _ query: String) -> [Year] {
+        let words = query.uppercased().split(whereSeparator: { " -–—>→/".contains($0) }).map(String.init)
+        guard !words.isEmpty, words.count <= 2 else { return words.isEmpty ? years : [] }
+        func airport(_ code: String?, _ word: String) -> Bool {
+            guard let code, word.allSatisfy(\.isLetter) else { return false }
+            return code.hasPrefix(word) || (word.count == 3 && Airports.entry(code: code)?.iata == word)
+        }
+        func named(_ entry: Entry, _ word: String) -> Bool {
+            let names = [entry.title.uppercased()] + entry.callsigns.map { $0.uppercased() }
+            let letters = word.allSatisfy(\.isLetter)
+            return names.contains { letters ? $0.hasPrefix(word) : $0.contains(word) }
+        }
+        let matches: (Entry) -> Bool = { entry in
+            if words.count == 2 {
+                return (airport(entry.origin, words[0]) && airport(entry.destination, words[1]))
+                    || named(entry, words.joined())
+            }
+            return airport(entry.origin, words[0]) || airport(entry.destination, words[0]) || named(entry, words[0])
+        }
+        return years.compactMap { year in
+            let entries = year.entries.filter(matches)
+            return entries.isEmpty ? nil : Year(year: year.year, entries: entries)
+        }
+    }
+
     // MARK: Files
 
     /// A file and what its name says.
@@ -172,6 +218,8 @@ enum History {
         var tokens: Set<String>
         /// A flight number or callsign in the name.
         var number: String?
+        /// Callsigns and flight numbers the file names or holds.
+        var callsigns: Set<String> = []
         /// The name without its date, identifiers and extension.
         var label: String
     }
@@ -224,9 +272,13 @@ enum History {
             let number = words.first { $0.wholeMatch(of: #/[A-Z0-9]{2,3}\d{1,4}[A-Z]{0,2}/#) != nil }
             let label = words.filter { !["vdl2", "acars", "airframes", "uplink", "part", "ship162"].contains($0) }
                 .joined(separator: " ")
+            // Callsigns: in the name (KLM62E, AFR291A), in a plan, in a Flightradar24 file.
+            var callsigns = Set(words.filter { $0.wholeMatch(of: #/[A-Z]{2,3}\d{1,4}[A-Z]{0,2}/#) != nil })
+            if kind == .flightradar24 { callsigns.formUnion(tokens.filter { $0.wholeMatch(of: #/[A-Z0-9]{2,3}\d{1,4}[A-Z]{0,2}/#) != nil }) }
+            if kind == .plan, problem == nil, let plan = FlightPlan.load(url) { callsigns.insert(plan.callsign) }
             result.append(Named(file: File(url: url, kind: kind, problem: problem),
                                 day: fileDay, airports: airports,
-                                tokens: Set(tokens), number: number, label: label))
+                                tokens: Set(tokens), number: number, callsigns: callsigns, label: label))
         }
         return result
     }

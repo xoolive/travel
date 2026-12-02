@@ -574,7 +574,7 @@ struct OwnFlightView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text("FLIGHT · FLIGHTY · UTC")
+            Text(flight.isDateOnly ? "FLIGHT · FLIGHTY" : "FLIGHT · FLIGHTY · UTC")
                 .font(.caption2.weight(.semibold))
                 .foregroundStyle(.secondary)
                 .help("Times from Flighty, UTC: scheduled (S), estimated (E) and actual (A); +1 means the next day after the scheduled off-block.")
@@ -603,6 +603,11 @@ struct OwnFlightView: View {
 
     private var departureRows: [AirportCard.Row] {
         let t = flight.times
+        // A date only: its local midnight is no time of the flight.
+        if flight.isDateOnly, let zone = flight.originTimeZone, let scheduled = t.offBlockScheduled {
+            let day = Date(timeIntervalSince1970: scheduled).formatted(Date.FormatStyle(timeZone: zone).day().month(.abbreviated).year())
+            return ([.text("Date", day), .text("Gate", flight.departureGate)] as [AirportCard.Row]).filter { $0.value != nil }
+        }
         return ([
             .init("SOBT", Self.string(t.offBlockScheduled), reference: reference),
             best("OBT", t.offBlockActual, t.offBlockEstimated),

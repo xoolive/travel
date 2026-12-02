@@ -7,6 +7,7 @@ struct HistorySection: View {
     @Bindable var state: AppState
     @AppStorage("sidebar.history.expanded") private var expanded = false
     @State private var openYears: Set<Int> = []
+    @State private var query = ""
 
     var body: some View {
         Section {
@@ -25,10 +26,35 @@ struct HistorySection: View {
             }
 
             if expanded {
-                if let years = state.history {
+                if let all = state.history {
+                    let years = History.filter(all, query)
+                    let filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty
+                    HStack(spacing: 4) {
+                        Image(systemName: "line.3.horizontal.decrease")
+                        TextField("Airport, route or flight number", text: $query)
+                            .textFieldStyle(.plain)
+                        if filtering {
+                            Text("\(years.reduce(0) { $0 + $1.entries.count })")
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(.secondary)
+                            Button {
+                                query = ""
+                            } label: {
+                                Image(systemName: "xmark.circle.fill")
+                            }
+                            .buttonStyle(.borderless)
+                            .foregroundStyle(.secondary)
+                            .help("Show all trips")
+                        }
+                    }
+                    // Discreet: dimmed, a size below the rows.
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.leading, 6)
                     ForEach(years) { year in
-                        yearRow(year)
-                        if openYears.contains(year.year) {
+                        yearRow(year, filtering: filtering)
+                        // While filtering, the matching trips are shown at once.
+                        if filtering || openYears.contains(year.year) {
                             ForEach(year.entries) { entry in
                                 HistoryRow(entry: entry)
                                     .contentShape(Rectangle())
@@ -43,7 +69,11 @@ struct HistorySection: View {
                             }
                         }
                     }
-                    if years.isEmpty {
+                    if years.isEmpty, filtering {
+                        Text("No trip matches")
+                            .font(.callout)
+                            .foregroundStyle(.secondary)
+                    } else if years.isEmpty {
                         Text("No flight in Flighty, nothing in \(History.folder.path)")
                             .font(.callout)
                             .foregroundStyle(.secondary)
@@ -60,8 +90,8 @@ struct HistorySection: View {
         }
     }
 
-    private func yearRow(_ year: History.Year) -> some View {
-        let isOpen = openYears.contains(year.year)
+    private func yearRow(_ year: History.Year, filtering: Bool) -> some View {
+        let isOpen = filtering || openYears.contains(year.year)
         let gaps = year.entries.filter { !$0.problems.isEmpty }.count
         return Button {
             withAnimation(.snappy(duration: 0.2)) {
