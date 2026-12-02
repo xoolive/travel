@@ -68,7 +68,20 @@ enum History {
             return files
         }
         var problems: [File] { files.filter { !$0.isReadable } }
-        var year: Int { Calendar.utc.component(.year, from: Date(timeIntervalSince1970: date)) }
+        /// Where the day of `date` is counted: the departure airport's time
+        /// zone, as Flighty does; UTC for what the folder alone tells.
+        var timeZone: TimeZone?
+        var calendar: Calendar {
+            var calendar = Calendar(identifier: .gregorian)
+            calendar.timeZone = timeZone ?? TimeZone(identifier: "UTC")!
+            return calendar
+        }
+        var year: Int { calendar.component(.year, from: Date(timeIntervalSince1970: date)) }
+        /// Days since 1970 of the local day.
+        var localDay: Int {
+            let offset = Double((timeZone ?? TimeZone(identifier: "UTC")!).secondsFromGMT(for: Date(timeIntervalSince1970: date)))
+            return Int(((date + offset) / 86400).rounded(.down))
+        }
     }
 
     struct Year: Sendable, Identifiable {
@@ -86,7 +99,7 @@ enum History {
             Entry(id: "flighty \(flight.number) \(flight.departure)", date: flight.offBlock, title: flight.number,
                   origin: Airports.entry(code: flight.origin)?.icao ?? flight.origin,
                   destination: Airports.entry(code: flight.destination)?.icao ?? flight.destination,
-                  fromFlighty: true, files: [], flight: flight)
+                  fromFlighty: true, files: [], flight: flight, timeZone: flight.originTimeZone)
         }
         for (entry, flight) in zip(entries, flights) {
             places[entry.id] = (Airports.entry(code: flight.origin)?.position ?? flight.originPosition,
@@ -105,7 +118,8 @@ enum History {
         for file in files {
             var best: (index: Int, distance: Int)?
             for (index, entry) in entries.enumerated() {
-                let distance = abs(dayNumber(entry.date) - file.day)
+                // File names carry the local day, as Flighty's dates do.
+                let distance = abs(entry.localDay - file.day)
                 guard distance <= 1, best.map({ distance < $0.distance }) ?? true else { continue }
                 // The day and the airports in the name are enough; the
                 // number only says it when the name has no airports.

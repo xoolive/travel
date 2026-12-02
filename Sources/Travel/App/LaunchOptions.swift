@@ -160,13 +160,12 @@ extension ContentView {
         // --history: print the History section, with what cannot be read.
         if options.contains("--history") {
             let years = await Task.detached { History.scan(flights: Flighty.ownFlights(manual: true)) }.value
-            let day = Date.FormatStyle(timeZone: .gmt).year().month(.twoDigits).day(.twoDigits)
             var problems: [String: Int] = [:]
             for year in years {
                 print("\(year.year): \(year.entries.count)")
                 for entry in year.entries {
                     let kinds = entry.files.map { $0.kind.rawValue + ($0.isReadable ? "" : "!") }
-                    print("  \(Date(timeIntervalSince1970: entry.date).formatted(day)) \(entry.title) "
+                    print("  \(Date(timeIntervalSince1970: entry.date).formatted(Date.FormatStyle(timeZone: entry.calendar.timeZone).year().month(.twoDigits).day(.twoDigits))) \(entry.title) "
                         + "\(entry.origin ?? "")-\(entry.destination ?? "") \(entry.fromFlighty ? "" : "[folder] ")"
                         + kinds.joined(separator: " "))
                     for file in entry.problems { problems[file.problem ?? "", default: 0] += 1 }
@@ -181,7 +180,7 @@ extension ContentView {
             let words = options[i + 1].split(separator: " ").map(String.init)
             let years = await Task.detached { History.scan(flights: Flighty.ownFlights(manual: true)) }.value
             let entry = years.flatMap(\.entries).first { entry in
-                let parts = Calendar.utc.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: entry.date))
+                let parts = entry.calendar.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: entry.date))
                 let date = String(format: "%04d%02d%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
                 return words.first == date && (words.count < 2 || entry.title == words[1])
             }

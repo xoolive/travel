@@ -95,7 +95,6 @@ struct HistorySection: View {
 struct HistoryRow: View {
     let entry: History.Entry
 
-    private static let day = Date.FormatStyle(timeZone: .gmt).day().month(.abbreviated)
 
     var body: some View {
         VStack(alignment: .leading, spacing: 1) {
@@ -107,7 +106,9 @@ struct HistoryRow: View {
                     Text("\(origin) → \(destination)").foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 4)
-                Text(Date(timeIntervalSince1970: entry.date).formatted(Self.day))
+                // The local day at departure, as Flighty shows it.
+                Text(Date(timeIntervalSince1970: entry.date)
+                    .formatted(Date.FormatStyle(timeZone: entry.calendar.timeZone).day().month(.abbreviated)))
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
             }
