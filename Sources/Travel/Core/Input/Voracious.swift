@@ -18,6 +18,20 @@ struct VorSession: Identifiable, Sendable {
         /// these (the TOU recording: same SNR and lock as the good ones).
         var outlier = false
         var id: Double { time }
+
+        enum Quality: Int, Sendable, Comparable {
+            case poor, fair, good
+            static func < (a: Quality, b: Quality) -> Bool { a.rawValue < b.rawValue }
+        }
+
+        /// This window's reading: poor if far from its neighbours, else the
+        /// worst of its SNRs and phase lock against `Voracious.ranges`.
+        var quality: Quality {
+            if outlier { return .poor }
+            let levels = [(snr30, Voracious.ranges.snr30), (snr9960, Voracious.ranges.snr9960), (lock, Voracious.ranges.lock)]
+                .compactMap { value, range in value.map { $0 >= range.good ? Quality.good : $0 >= range.fair ? .fair : .poor } }
+            return levels.min() ?? .fair
+        }
     }
 
     let id: String
@@ -41,10 +55,10 @@ struct VorSession: Identifiable, Sendable {
         return (median, 1.4826 * (Self.median(deviations) ?? 0))
     }
 
-    /// The radial being shown at `time`: the last one decoded, for the
-    /// length of its window (3 s), then none until the next.
+    /// The radial being shown at `time`: the last one decoded, kept until
+    /// the next for up to `Voracious.hold`, then none.
     func current(at time: Double) -> Observation? {
-        guard let last = observations.last(where: { $0.time <= time }), time - last.time < Voracious.window else { return nil }
+        guard let last = observations.last(where: { $0.time <= time }), time - last.time < Voracious.hold else { return nil }
         return last
     }
 
@@ -80,6 +94,16 @@ enum Voracious {
     static let neighbours = 3
     /// voracious' radial window, seconds: an observation's timestamp ends it.
     static let window = 3.0
+    /// Fair and good from, per metric, after voracious' readme: SNR 30 Hz
+    /// good from 10 dB, 9960 Hz from 6 dB, phase lock near 1; bad near 0.
+    static let ranges = (
+        snr30: (fair: 3.0, good: 10.0),
+        snr9960: (fair: 2.0, good: 6.0),
+        lock: (fair: 0.2, good: 0.5)
+    )
+
+    /// How long a decoded radial stays shown during a replay, seconds.
+    static let hold = 10.0
 
     /// The first line has a radial: voracious, not jet1090.
     static func isOutput(_ url: URL) -> Bool {
@@ -120,20 +144,21 @@ enum Voracious {
         )
     }
 
-    /// Finds the station: the decoded identifier and the frequency (unique
+    /// Finds the station, a VOR at the time of the recording (one withdrawn
+    /// since is accepted): the decoded identifier and the frequency (unique
     /// within thousands of kilometres), confirmed. Else, not confirmed, the
     /// station on that frequency named in the file (`…_ARL.jsonl`,
     /// `…_BIG-115.1M…`), else the one nearest the stations of other
     /// sessions (`places`: the same evening's recordings), else nearest `near`.
     static func identify(_ session: inout VorSession, places: [LatLon] = [], near: LatLon?) {
-        if let ident = session.ident, let navaid = Navaids.find(ident: ident, frequency: session.frequency, near: places.first ?? near) {
+        if let ident = session.ident, let navaid = Navaids.find(ident: ident, frequency: session.frequency, near: places.first ?? near, at: session.start) {
             session.navaid = navaid
             session.confirmed = true
             return
         }
         guard let frequency = session.frequency else { return }
         let candidates = Navaids.all().filter { navaid in
-            navaid.kind.hasVOR && !navaid.isWithdrawn && navaid.frequency.map { abs($0 - frequency) < 0.026 } ?? false
+            navaid.hadVOR(at: session.start) && navaid.frequency.map { abs($0 - frequency) < 0.026 } ?? false
         }
         let words = Set(session.url.deletingPathExtension().lastPathComponent.uppercased()
             .split { !$0.isLetter && !$0.isNumber }.map(String.init))

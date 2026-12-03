@@ -341,9 +341,38 @@ final class AppState {
         }
     }
 
+    /// The location button's cycle: off, the blue dot shown, the map
+    /// centred on it, off again.
+    enum MyLocationMode { case off, shown, centered }
+    private(set) var myLocationMode = MyLocationMode.off
+
+    func cycleMyLocation() {
+        switch myLocationMode {
+        case .off:
+            myLocationMode = .shown
+            // A fresh fix for the dot.
+            locator.locate { [weak self] fresh in self?.here = fresh }
+        case .shown:
+            myLocationMode = .centered
+            if let here { centre(on: here) }
+            locator.locate { [weak self] fresh in
+                guard let self else { return }
+                let moved = self.here.map { Geo.distance($0, fresh) > 1_000 } ?? true
+                self.here = fresh
+                if moved, self.myLocationMode == .centered { self.centre(on: fresh) }
+            }
+        case .centered:
+            myLocationMode = .off
+        }
+    }
+
+    private func centre(on here: LatLon) {
+        requestedFocus = MapFocus(id: UUID(), center: here, extent: 20_000, frame: true, closest: 20_000)
+    }
+
     @ObservationIgnored private let locator = Locator()
-    /// Where the Mac is, when Location Services told.
-    @ObservationIgnored private var here: LatLon?
+    /// Where the Mac is, when Location Services told: a blue dot on the map.
+    private(set) var here: LatLon?
 
     /// What a live source's radius is measured from: the user's aircraft,
     /// else the selected one, else the Mac.
@@ -373,9 +402,9 @@ final class AppState {
     // MARK: Radio navigation aids layer
 
     /// VORs, DMEs and TACANs are shown: read the first time it is turned on.
-    var showsNavaids = UserDefaults.standard.bool(forKey: "map.navaids") {
+    /// Off at each launch (a dropped voracious file turns it on).
+    var showsNavaids = false {
         didSet {
-            UserDefaults.standard.set(showsNavaids, forKey: "map.navaids")
             if showsNavaids { loadNavaids() } else { selectedNavaid = nil }
         }
     }
@@ -498,6 +527,7 @@ final class AppState {
     /// With a recording that covers a VOR session: paused a few seconds
     /// before its first radial, the map framed on the station and the receiver.
     func placeOnVorSession() {
+        if dataset == nil { spanVorSessions() }
         guard let dataset, !dataset.isLive, let session = selectedVorSessionItem ?? vorSessions.last,
               let start = session.start, let navaid = session.navaid,
               start >= rangeStart, start <= rangeEnd else { return }
@@ -515,6 +545,31 @@ final class AppState {
     func removeVorSession(_ id: String) {
         vorSessions.removeAll { $0.id == id }
         if selectedVorSession == id { selectVorSession(nil) }
+        if dataset == nil { spanVorSessions() }
+    }
+
+    /// Replaying voracious sessions alone, no recording shown: the clock
+    /// spans them, from the start of the first window.
+    var replaysVorOnly: Bool { dataset == nil && vorSessions.contains { $0.start != nil } }
+
+    /// The replay's time, for what follows it (VOR cones, cards); nil when
+    /// nothing is replayed.
+    var replayTime: Double? { dataset != nil || replaysVorOnly ? currentTime : nil }
+
+    /// The clock over the sessions, at their start, paused, in real time.
+    private func spanVorSessions() {
+        guard dataset == nil else { return }
+        let starts = vorSessions.compactMap(\.start), ends = vorSessions.compactMap(\.end)
+        guard let start = starts.min(), let end = ends.max() else {
+            isPlaying = false
+            return
+        }
+        isPlaying = false
+        rangeStart = start - Voracious.window
+        rangeEnd = max(end + 1, rangeStart + 1)
+        speed = 1
+        currentTime = rangeStart
+        startTicker()
     }
 
     func loadNavaids() {
@@ -546,7 +601,7 @@ final class AppState {
     @ObservationIgnored private var auroraURL: URL?
 
     /// While the layer is on: fetch every 5 minutes (each new version is
-    /// kept in `~/aurora`), and show the version nearest the displayed time.
+    /// kept in `~/Documents/data/travel/aurora`), and show the version nearest the displayed time.
     private func startAurora() {
         auroraTask?.cancel()
         auroraTask = Task { [weak self] in
@@ -1427,7 +1482,10 @@ final class AppState {
         panelEntities = []
         panelUpdated = .distantPast
         selectedTrack = []
-        guard let dataset else { return }
+        guard let dataset else {
+            spanVorSessions()
+            return
+        }
         if dataset.isLive {
             let now = Date().timeIntervalSince1970
             rangeStart = dataset.start.isFinite ? dataset.start : now - 1
@@ -1482,7 +1540,7 @@ final class AppState {
     // MARK: Clock
 
     func togglePlayback() {
-        guard let dataset, !dataset.isLive else { return }
+        guard dataset.map({ !$0.isLive }) ?? replaysVorOnly else { return }
         // At the end, it stays there: the slider goes back.
         if !isPlaying, currentTime >= rangeEnd { return }
         isPlaying.toggle()
@@ -1490,7 +1548,7 @@ final class AppState {
 
     /// Jumps to an instant; in live mode this leaves the present.
     func seek(to time: Double) {
-        guard dataset != nil else { return }
+        guard dataset != nil || replaysVorOnly else { return }
         if isLive { following = false }
         currentTime = min(rangeEnd, max(rangeStart, time))
     }
@@ -1530,7 +1588,7 @@ final class AppState {
     }
 
     private func tick(_ elapsed: Double) {
-        guard dataset != nil else { return }
+        guard dataset != nil || replaysVorOnly else { return }
         defer { syncPlots() }
         if isLive {
             let now = Date().timeIntervalSince1970

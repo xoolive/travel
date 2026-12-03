@@ -11,12 +11,16 @@ struct NavaidCard: View {
     var expected: (VorSession, Double) -> Double? = { _, _ in nil }
     /// Takes one session off the card (it stays in Recordings).
     var closeSession: (String) -> Void = { _ in }
+    /// Moves the replay, from a session's chart.
+    var seek: ((Double) -> Void)?
     let close: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline) {
                 Image(nsImage: NavaidSymbol.image(for: navaid, label: false, selected: false))
+                    // Centred on the identifier's capitals, as in the hover card.
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5.5 }
                 Text(navaid.ident)
                     .font(.title3.weight(.semibold).monospaced())
                     .strikethrough(navaid.isWithdrawn)
@@ -34,15 +38,34 @@ struct NavaidCard: View {
             }
             VStack(alignment: .leading, spacing: 2) {
                 Text(navaid.name).font(.callout)
-                Text("\(navaid.kind.rawValue) · \(NavaidSymbol.statusText(navaid))")
+                Text(kindText)
                     .font(.caption)
                     .foregroundStyle(navaid.isWithdrawn || navaid.isVORWithdrawn ? Color.orange : Color.secondary)
             }
+            Divider()
+            VStack(alignment: .leading, spacing: 3) {
+                if let channel = navaid.channel {
+                    DetailRow("DME channel", channel + (navaid.kind.hasVOR ? "" : " (paired VHF)"))
+                }
+                // Declination, then range, on one line: the values' space
+                // shared in two columns.
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("Declination").font(.caption).foregroundStyle(.secondary)
+                        .frame(width: DetailRow.labelWidth, alignment: .leading)
+                    Text(Self.declination(navaid)).font(.callout.monospacedDigit()).fixedSize()
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if let range = navaid.range {
+                            Text("Range").font(.caption).foregroundStyle(.secondary)
+                            Text("\(Int(range)) NM").font(.callout.monospacedDigit()).fixedSize()
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                if let elevation = navaid.elevation { DetailRow("Elevation", "\(Int(elevation)) ft") }
+                if let other = navaid.airacIdent { DetailRow("AIRAC ident", other) }
+            }
             if !sessions.isEmpty {
-                // Received: the station's details on one line, then each reception.
-                Text(compactDetails)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(.secondary)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(sessions) { session in
@@ -58,7 +81,7 @@ struct NavaidCard: View {
                                 .buttonStyle(.plain)
                                 .help("Take this reception off the card (it stays in Recordings)")
                             }
-                            VorSessionCard(session: session, time: time, expected: { expected(session, $0) }, showsHeader: false)
+                            VorSessionCard(session: session, time: time, expected: { expected(session, $0) }, showsHeader: false, seek: seek)
                         }
                     }
                     // Clear of the scroller.
@@ -67,35 +90,15 @@ struct NavaidCard: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(maxHeight: 640)
                 .fixedSize(horizontal: false, vertical: sessions.count == 1)
-            } else {
-                Divider()
-                Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3) {
-                    if let channel = navaid.channel {
-                        row("DME channel", channel + (navaid.kind.hasVOR ? "" : " (paired VHF)"))
-                    }
-                    if let range = navaid.range { row("Range", "\(Int(range)) NM") }
-                    row("Declination", Self.declination(navaid) + " (WMM, today)")
-                    if let elevation = navaid.elevation { row("Elevation", "\(Int(elevation)) ft") }
-                    row("Position", String(format: "%.5f, %.5f", navaid.position.latitude, navaid.position.longitude))
-                    if let other = navaid.airacIdent { row("AIRAC", other) }
-                }
-                Divider()
-                Text(navaid.sources.joined(separator: " · "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
         }
         .padding(14)
     }
 
-    /// "DME 100X · 130 NM · 1.0° W · 200 ft"
-    private var compactDetails: String {
-        var parts: [String] = []
-        if let channel = navaid.channel { parts.append("DME \(channel)") }
-        if let range = navaid.range { parts.append("\(Int(range)) NM") }
-        parts.append(Self.declination(navaid))
-        if let elevation = navaid.elevation { parts.append("\(Int(elevation)) ft") }
-        return parts.joined(separator: " · ")
+    /// "VOR-DME · AIRAC 2612", "DME · VOR withdrawn after AIRAC 1910".
+    private var kindText: String {
+        let kind = navaid.isVORWithdrawn ? (navaid.kind == .vortac || navaid.kind == .tacan ? "TACAN" : "DME") : navaid.kind.rawValue
+        return "\(kind) · \(NavaidSymbol.statusText(navaid))"
     }
 
     /// The local magnetic declination now, as "1.8° E".
@@ -111,10 +114,4 @@ struct NavaidCard: View {
             + "Z"
     }
 
-    private func row(_ name: String, _ value: String) -> some View {
-        GridRow {
-            Text(name).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.callout.monospacedDigit())
-        }
-    }
 }

@@ -61,6 +61,8 @@ struct GlobeView: NSViewRepresentable {
     /// Radio navigation aids, when the layer is on.
     var navaids: [Navaid] = []
     var selectedNavaid: String?
+    /// Where the Mac is: a blue dot, as in Maps.
+    var myLocation: LatLon?
     /// Radials decoded by voracious, from their station.
     var vorFans: [VorFan] = []
     var style: GlobeStyle
@@ -98,6 +100,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.onSelectRadar = onSelectRadar
         coordinator.onSelectNavaid = onSelectNavaid
         coordinator.syncVorFans(vorFans, on: map)
+        coordinator.syncMyLocation(myLocation, on: map)
         if coordinator.navaids.count != navaids.count || coordinator.selectedNavaid != selectedNavaid {
             coordinator.navaids = navaids
             coordinator.selectedNavaid = selectedNavaid
@@ -186,6 +189,26 @@ struct GlobeView: NSViewRepresentable {
         var intentPoints: [LatLon] = []
         static let intentTitle = "intent"
         var planSignature: [Double] = []
+
+        var myLocationAnnotation: MyLocationAnnotation?
+
+        func syncMyLocation(_ here: LatLon?, on map: MKMapView) {
+            guard let here else {
+                if let old = myLocationAnnotation { map.removeAnnotation(old) }
+                myLocationAnnotation = nil
+                return
+            }
+            let coordinate = CLLocationCoordinate2D(latitude: here.latitude, longitude: here.longitude)
+            if let annotation = myLocationAnnotation {
+                if annotation.coordinate.latitude != coordinate.latitude || annotation.coordinate.longitude != coordinate.longitude {
+                    annotation.coordinate = coordinate
+                }
+            } else {
+                let annotation = MyLocationAnnotation(coordinate: coordinate)
+                myLocationAnnotation = annotation
+                map.addAnnotation(annotation)
+            }
+        }
 
         var radarAnnotations: [String: RadarAnnotation] = [:]
         var navaids: [Navaid] = []
@@ -320,6 +343,14 @@ struct GlobeView: NSViewRepresentable {
                 return view
             }
             if let navaid = annotation as? NavaidAnnotation { return navaidView(navaid, on: mapView) }
+            if annotation is MyLocationAnnotation {
+                let view = MKAnnotationView(annotation: annotation, reuseIdentifier: nil)
+                view.image = MyLocationAnnotation.image
+                view.displayPriority = .required
+                view.zPriority = .min
+                view.canShowCallout = false
+                return view
+            }
             if let station = annotation as? DebugRadials.StationAnnotation {
                 let view = MKAnnotationView(annotation: station, reuseIdentifier: nil)
                 let image = DebugRadials.image(station.label, hasDME: station.hasDME)
@@ -450,6 +481,9 @@ struct GlobeView: NSViewRepresentable {
                 renderer.lineDashPattern = [6, 4]
                 renderer.strokeColor = NSColor.systemYellow.withAlphaComponent(0.85)
             }
+            if line.title == Self.stravaTitle {
+                renderer.strokeColor = NSColor(cgColor: Self.stravaColor) ?? .systemOrange
+            }
             if line.title == Self.aboveTitle || line.title == Self.turbulentTitle {
                 renderer.strokeColor = line.title == Self.turbulentTitle ? .systemRed : .systemOrange
                 renderer.lineWidth = 6
@@ -522,4 +556,24 @@ struct GlobeView: NSViewRepresentable {
             if let lastTargets { syncTargets(lastTargets.entities, highlighted: lastTargets.highlighted, on: mapView) }
         }
     }
+}
+
+/// Where the Mac is, as Maps shows it: a thin blue dot in a white ring, with
+/// a faint halo.
+final class MyLocationAnnotation: NSObject, MKAnnotation {
+    @objc dynamic var coordinate: CLLocationCoordinate2D
+
+    init(coordinate: CLLocationCoordinate2D) { self.coordinate = coordinate }
+
+    @MainActor static let image: NSImage = GlobeView.Coordinator.rasterized(NSImage(size: NSSize(width: 22, height: 22), flipped: false) { rect in
+        let c = NSPoint(x: rect.midX, y: rect.midY)
+        let blue = NSColor(calibratedRed: 0.0, green: 0.48, blue: 1.0, alpha: 1)
+        blue.withAlphaComponent(0.18).setFill()
+        NSBezierPath(ovalIn: NSRect(x: c.x - 10, y: c.y - 10, width: 20, height: 20)).fill()
+        NSColor.white.setFill()
+        NSBezierPath(ovalIn: NSRect(x: c.x - 5.5, y: c.y - 5.5, width: 11, height: 11)).fill()
+        blue.setFill()
+        NSBezierPath(ovalIn: NSRect(x: c.x - 4, y: c.y - 4, width: 8, height: 8)).fill()
+        return true
+    })
 }

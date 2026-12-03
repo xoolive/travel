@@ -40,7 +40,7 @@ struct AuroraGrid: Sendable, Equatable {
 /// forecast, not displayed yet.
 ///
 /// Files: `ovation_<observation>_<forecast>.json` (times as 20261120T1948Z)
-/// and `kp_forecast_<fetch time>.json`, in `TRAVEL_AURORA_DIR` or `~/aurora`.
+/// and `kp_forecast_<fetch time>.json`, in `TRAVEL_AURORA_DIR` or `~/Documents/data/travel/aurora`.
 enum Aurora {
     static let ovation = URL(string: "https://services.swpc.noaa.gov/json/ovation_aurora_latest.json")!
     static let kp = URL(string: "https://services.swpc.noaa.gov/products/noaa-planetary-k-index-forecast.json")!
@@ -51,7 +51,7 @@ enum Aurora {
         if let path = ProcessInfo.processInfo.environment["TRAVEL_AURORA_DIR"] {
             return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("aurora")
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/travel/aurora")
     }
 
     private static let stamp: DateFormatter = {

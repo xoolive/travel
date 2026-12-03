@@ -11,6 +11,8 @@ struct VorSessionCard: View {
     var expected: (Double) -> Double? = { _ in nil }
     /// Off inside a station's card, which has its own.
     var showsHeader = true
+    /// Moves the replay to a time, clicked or dragged on the chart.
+    var seek: ((Double) -> Void)?
     var close: () -> Void = {}
 
     var body: some View {
@@ -29,27 +31,25 @@ struct VorSessionCard: View {
                     Spacer()
                     QualityBadge(quality: quality)
                 }
-                Text(declinationText)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
             }
             if let time { now(time) }
             chart
-            Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3) {
+            VStack(alignment: .leading, spacing: 3) {
                 if let residual = residuals.isEmpty ? nil : VorSession.median(residuals) {
-                    row("Residual", String(format: "%+.1f° median over %d radials (decoded − true)", residual, residuals.count))
+                    DetailRow("Residual", String(format: "%+.1f° median of %d", residual, residuals.count))
+                        .help("Decoded minus true radial, the true one from the receiver's track")
                 }
-                row("Valid", "\(session.valid.count) of \(session.observations.count) radials"
-                    + (session.observations.count > session.valid.count ? " (\(session.observations.count - session.valid.count) far from their neighbours)" : ""))
+                DetailRow("Valid", "\(session.valid.count) of \(session.observations.count) radials"
+                    + (session.observations.count > session.valid.count ? " (\(session.observations.count - session.valid.count) outliers)" : ""))
                 if let start = session.start, let end = session.end {
-                    row("Time", Self.time(start) + "–" + Self.time(end) + " UTC (\(Int(end - start + 3)) s)")
+                    DetailRow("Time", Self.time(start) + "–" + Self.time(end) + " UTC (\(Int(end - start + Voracious.window)) s)")
                 }
-                row("SNR 30 Hz", Self.median(session.valid.compactMap(\.snr30)).map { String(format: "%.1f dB", $0) } ?? "–")
-                row("SNR 9960 Hz", Self.median(session.valid.compactMap(\.snr9960)).map { String(format: "%.1f dB", $0) } ?? "–")
-                row("Phase lock", Self.median(session.valid.compactMap(\.lock)).map { String(format: "%.2f", $0) } ?? "–")
+                gaugeRow("SNR 30 Hz", metric(\.snr30), format: "%.1f dB", scale: 40, fair: Voracious.ranges.snr30.fair, good: Voracious.ranges.snr30.good)
+                gaugeRow("SNR 9960 Hz", metric(\.snr9960), format: "%.1f dB", scale: 20, fair: Voracious.ranges.snr9960.fair, good: Voracious.ranges.snr9960.good)
+                gaugeRow("Phase lock", metric(\.lock), format: "%.2f", scale: 1, fair: Voracious.ranges.lock.fair, good: Voracious.ranges.lock.good)
                 if let ident = session.ident {
                     let count = session.observations.filter { $0.ident == ident }.count
-                    row("Ident", "\(ident)  \(Morse.code(ident))  ×\(count)")
+                    DetailRow("Ident", "\(ident)  \(Morse.code(ident))  ×\(count)")
                 }
             }
             Text(session.url.lastPathComponent)
@@ -72,10 +72,44 @@ struct VorSessionCard: View {
         let truth = expected(time)
         return HStack(spacing: 14) {
             value("Decoded", current.map { String(format: "%.1f°", $0.radial) } ?? "–",
-                  color: current?.outlier == true ? .orange : .yellow)
-            value("True", truth.map { String(format: "%.1f°", $0) } ?? "–", color: .white)
-            value("Difference", current.flatMap { c in truth.map { String(format: "%+.1f°", VorSession.wrap180(c.radial - $0)) } } ?? "–",
-                  color: .secondary)
+                  color: current.map { $0.quality == .good ? .green : $0.quality == .fair ? .yellow : .red } ?? .secondary)
+            // Only with a receiver's track (Strava, the user's aircraft).
+            if !residuals.isEmpty {
+                value("True", truth.map { String(format: "%.1f°", $0) } ?? "–", color: .white)
+                value("Difference", current.flatMap { c in truth.map { String(format: "%+.1f°", VorSession.wrap180(c.radial - $0)) } } ?? "–",
+                      color: .secondary)
+            }
+        }
+    }
+
+    /// During a replay, the window being shown (nil between radials);
+    /// otherwise the median over the valid radials.
+    private func metric(_ key: KeyPath<VorSession.Observation, Double?>) -> Double? {
+        if let time { return session.current(at: time)?[keyPath: key] }
+        return Self.median(session.valid.compactMap { $0[keyPath: key] })
+    }
+
+    /// The value and a thin gauge coloured by the ranges voracious documents
+    /// (readme: SNR 30 Hz good from 10 dB, 9960 Hz from 6 dB, phase lock
+    /// near 1; bad near 0).
+    private func gaugeRow(_ name: String, _ value: Double?, format: String, scale: Double, fair: Double, good: Double) -> some View {
+        let color: Color = value.map { $0 >= good ? .green : $0 >= fair ? .yellow : .red } ?? .clear
+        let fraction = value.map { min(max($0 / scale, 0), 1) } ?? 0
+        return HStack(alignment: .center, spacing: 8) {
+            Text(name).font(.caption).foregroundStyle(.secondary)
+                .frame(width: DetailRow.labelWidth, alignment: .leading)
+            Text(value.map { String(format: format, $0) } ?? "–").font(.callout.monospacedDigit())
+                .frame(width: 64, alignment: .leading)
+            GeometryReader { geometry in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(.white.opacity(0.12))
+                    Capsule().fill(color).frame(width: geometry.size.width * fraction)
+                }
+            }
+            .frame(maxWidth: 110)
+            .frame(height: 4)
+            .animation(.easeOut(duration: 0.2), value: fraction)
+            .help(String(format: "Fair from \(format), good from \(format)", fair, good))
         }
     }
 
@@ -90,6 +124,8 @@ struct VorSessionCard: View {
         HStack(alignment: .firstTextBaseline) {
             if let navaid = session.navaid {
                 Image(nsImage: NavaidSymbol.image(for: navaid, label: false, selected: false))
+                    // Centred on the identifier's capitals, as in the hover card.
+                    .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 5.5 }
                 VStack(alignment: .leading, spacing: 1) {
                     HStack(alignment: .firstTextBaseline) {
                         Text(navaid.ident).font(.title3.weight(.semibold).monospaced())
@@ -118,6 +154,7 @@ struct VorSessionCard: View {
     /// Valid radials over time, around their median; outliers left out.
     @ViewBuilder private var chart: some View {
         if let radial = session.radial, let start = session.start {
+            let end = max(session.end ?? start, start + 1)
             let half = max(2, radial.spread * 4)
             Chart(session.valid) { observation in
                 PointMark(x: .value("s", observation.time - start),
@@ -132,11 +169,29 @@ struct VorSessionCard: View {
                         .foregroundStyle(.white.opacity(0.8))
                         .lineStyle(StrokeStyle(lineWidth: 1, dash: [4, 3]))
                 }
-                if let time, time >= start - Voracious.window, time <= (session.end ?? start) + Voracious.window {
+                if let time, time >= start, time <= end {
                     RuleMark(x: .value("Now", time - start))
                         .foregroundStyle(.yellow.opacity(0.7))
                 }
             }
+            .chartLegend(.hidden)
+            // The recording's span, whatever the replay's time.
+            .chartXScale(domain: 0...(end - start), range: .plotDimension(padding: 4))
+            .chartOverlay { proxy in
+                GeometryReader { geometry in
+                    if let seek, let anchor = proxy.plotFrame {
+                        let frame = geometry[anchor]
+                        Rectangle().fill(.clear).contentShape(Rectangle())
+                            .gesture(DragGesture(minimumDistance: 0).onChanged { drag in
+                                if let x: Double = proxy.value(atX: drag.location.x - frame.minX) {
+                                    seek(start + min(max(x, 0), end - start))
+                                }
+                            })
+                    }
+                }
+            }
+            // Radials beyond the scale stay out of the rows below.
+            .chartPlotStyle { $0.clipped() }
             .chartYScale(domain: (radial.median - half)...(radial.median + half))
             .chartXAxisLabel("s", alignment: .trailing)
             .chartYAxis { AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) }
@@ -144,29 +199,23 @@ struct VorSessionCard: View {
         }
     }
 
+    /// During a replay, the window being shown; otherwise the session.
     /// A rough reading, not a navigation integrity indicator.
     private var quality: QualityBadge.Level {
+        if let time {
+            guard let current = session.current(at: time) else { return .none }
+            switch current.quality {
+            case .good: return .good
+            case .fair: return .fair
+            case .poor: return .poor
+            }
+        }
         guard let radial = session.radial, !session.observations.isEmpty else { return .poor }
         if session.valid.count < 3 { return .few }
         let share = Double(session.valid.count) / Double(session.observations.count)
         if share >= 0.7, radial.spread < 1 { return .good }
         if share >= 0.4, radial.spread < 3 { return .fair }
         return .poor
-    }
-
-    /// The declination turning the magnetic radial into a true bearing.
-    private var declinationText: String {
-        guard let navaid = session.navaid, let radial = session.radial else { return "Magnetic radial" }
-        let declination = Magnetic.declination(at: navaid.position, time: session.start ?? Date().timeIntervalSince1970)
-        return String(format: "Magnetic radial; %.1f° true with the local declination of %.1f° %@ (WMM)",
-                      (radial.median + declination + 360).truncatingRemainder(dividingBy: 360), abs(declination), declination < 0 ? "W" : "E")
-    }
-
-    private func row(_ name: String, _ value: String) -> some View {
-        GridRow {
-            Text(name).font(.caption).foregroundStyle(.secondary)
-            Text(value).font(.callout.monospacedDigit())
-        }
     }
 
     private static func median(_ values: [Double]) -> Double? { VorSession.median(values) }
@@ -176,21 +225,43 @@ struct VorSessionCard: View {
     }
 }
 
+/// A label and its value, the labels in a column of the same width in the
+/// station's details and in each reception's, so that they line up.
+struct DetailRow: View {
+    static let labelWidth: CGFloat = 84
+    let name: String
+    let value: String
+
+    init(_ name: String, _ value: String) {
+        self.name = name
+        self.value = value
+    }
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(name).font(.caption).foregroundStyle(.secondary)
+                .frame(width: Self.labelWidth, alignment: .leading)
+            Text(value).font(.callout.monospacedDigit())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
 struct QualityBadge: View {
-    enum Level { case good, fair, poor, few }
+    enum Level { case good, fair, poor, few, none }
     let quality: Level
 
     var body: some View {
-        Text(quality == .good ? "Good" : quality == .fair ? "Fair" : quality == .few ? "Too few" : "Poor")
+        Text(quality == .good ? "Good" : quality == .fair ? "Fair" : quality == .few ? "Too few" : quality == .none ? "No radial" : "Poor")
             .font(.caption.weight(.semibold))
             .foregroundStyle(color)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-            .help("Share of radials agreeing with their neighbours, and their spread: a rough reading, not a navigation integrity indicator")
+            .help("During a replay, the radial shown: far from its neighbours, or the worst of its SNRs and phase lock. Otherwise the share of radials agreeing with their neighbours, and their spread. A rough reading, not a navigation integrity indicator")
     }
 
-    private var color: Color { quality == .good ? .green : quality == .fair ? .yellow : quality == .few ? .secondary : .red }
+    private var color: Color { quality == .good ? .green : quality == .fair ? .yellow : quality == .few || quality == .none ? .secondary : .red }
 }
 
 enum Morse {

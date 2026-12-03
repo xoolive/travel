@@ -47,8 +47,9 @@ extension GlobeView.Coordinator {
         }
         let selected = annotation.id == selectedID ? 1 : 0
         let lit = annotation.highlighted ? 1 : 0
-        let kind = annotation.kind == .ship ? 1 : 0
-        let style = ((bucket * 2 + selected) * 2 + lit) * 2 + kind
+        // 0 aircraft, 1 ship, 2 a Strava track.
+        let kind = annotation.kind == .ship ? 1 : Strava.isEntity(annotation.id) ? 2 : 0
+        let style = ((bucket * 2 + selected) * 2 + lit) * 3 + kind
         return (style * AircraftIcons.capacity + annotation.symbol) * Self.sizes.count + size
     }
 
@@ -57,17 +58,18 @@ extension GlobeView.Coordinator {
         let size = Self.sizes[key % Self.sizes.count]
         let symbol = (key / Self.sizes.count) % AircraftIcons.capacity
         let style = key / Self.sizes.count / AircraftIcons.capacity
-        let isShip = style % 2 == 1
-        let lit = (style / 2) % 2 == 1
-        let selected = (style / 4) % 2 == 1
-        let bucket = style / 8
+        let isShip = style % 3 == 1
+        let isStrava = style % 3 == 2
+        let lit = (style / 3) % 2 == 1
+        let selected = (style / 6) % 2 == 1
+        let bucket = style / 12
         let hasDirection = bucket < Self.buckets - 1
         let angle = Double(bucket) * Self.step * .pi / 180
         // The box of a sprite, of which the silhouette fills about two thirds.
         let side = (38 * size * (selected ? 1.2 : 1)).rounded()
         let fill = selected ? Self.selectedColor
             : lit ? Self.radarColor.cgColor
-            : (isShip ? Self.shipColor : Self.aircraftColor)
+            : (isShip ? Self.shipColor : isStrava ? Self.stravaColor : Self.aircraftColor)
 
         // Drawn into a plain bitmap, independent of the view it ends up in.
         let pixels = Int((side * Self.bitmapScale).rounded())
@@ -114,6 +116,8 @@ extension GlobeView.Coordinator {
     static let aircraftColor = CGColor(srgbRed: 0.976, green: 0.992, blue: 0.082, alpha: 1)
     static let selectedColor = CGColor(srgbRed: 1, green: 0.392, blue: 0.392, alpha: 1)
     static let shipColor = CGColor(srgbRed: 0.25, green: 0.78, blue: 0.82, alpha: 1)
+    /// Strava's orange.
+    static let stravaColor = CGColor(srgbRed: 0.988, green: 0.298, blue: 0.008, alpha: 1)
 
     /// Used when the icon atlas is missing: tangram's medium jet, centred, nose up.
     static let aircraftShape: CGPath = polygon([

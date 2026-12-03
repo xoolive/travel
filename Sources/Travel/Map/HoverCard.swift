@@ -173,7 +173,7 @@ extension GlobeView.Coordinator {
     static func screenAngle(forKey key: Int) -> Double? {
         guard key >= 0 else { return nil }
         let style = key / sizes.count / AircraftIcons.capacity
-        let bucket = style / 8
+        let bucket = style / 12
         guard bucket < buckets - 1 else { return nil }
         return Double(bucket) * step * .pi / 180
     }

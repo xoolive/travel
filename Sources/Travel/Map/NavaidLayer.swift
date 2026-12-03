@@ -35,6 +35,33 @@ enum NavaidSymbol {
         return image
     }
 
+    /// The VOR-DME symbol for the toolbar: a template image, tinted with the
+    /// button's state like an SF Symbol.
+    static let toolbarIcon: NSImage = {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            let c = NSPoint(x: rect.midX, y: rect.midY)
+            let r: CGFloat = 5.6
+            NSColor.black.setStroke()
+            NSColor.black.setFill()
+            let box = NSBezierPath(rect: NSRect(x: c.x - r - 1.6, y: c.y - r * 0.87 - 1.6, width: 2 * r + 3.2, height: 2 * r * 0.87 + 3.2))
+            box.lineWidth = 1.3
+            box.stroke()
+            let hexagon = NSBezierPath()
+            for k in 0..<6 {
+                let a = CGFloat(k) * .pi / 3
+                let p = NSPoint(x: c.x + r * cos(a), y: c.y + r * sin(a))
+                if k == 0 { hexagon.move(to: p) } else { hexagon.line(to: p) }
+            }
+            hexagon.close()
+            hexagon.lineWidth = 1.3
+            hexagon.stroke()
+            NSBezierPath(ovalIn: NSRect(x: c.x - 1.4, y: c.y - 1.4, width: 2.8, height: 2.8)).fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
+
     private static func drawn(_ navaid: Navaid, text: String, selected: Bool) -> NSImage {
         let withdrawn = navaid.isWithdrawn
         let vorGone = withdrawn || navaid.isVORWithdrawn
@@ -120,13 +147,14 @@ enum NavaidSymbol {
         }
     }
 
+    /// "AIRAC 2612", "VOR withdrawn after AIRAC 1910".
     static func statusText(_ navaid: Navaid) -> String {
         switch navaid.status {
-        case .current: "in the current AIRAC data"
+        case .current: navaid.airacCycle.map { "AIRAC \($0)" } ?? "in the AIRAC data"
         case .unlisted: "not in the AIRAC data"
-        case .vorWithdrawn(let seen) where seen.isEmpty: "VOR withdrawn, \(navaid.kind == .vortac ? "TACAN" : "DME") remains"
-        case .vorWithdrawn(let seen): "VOR withdrawn (last seen in AIRAC \(seen)), DME remains"
-        case .withdrawn(let seen): "withdrawn (last seen in AIRAC \(seen))"
+        case .vorWithdrawn(let seen) where seen.isEmpty: "VOR withdrawn"
+        case .vorWithdrawn(let seen): "VOR withdrawn after AIRAC \(seen)"
+        case .withdrawn(let seen): "withdrawn after AIRAC \(seen)"
         }
     }
 }

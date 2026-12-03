@@ -62,9 +62,10 @@ struct ContentView: View {
                         NavaidCard(
                             navaid: navaid,
                             sessions: state.vorSessions.filter { $0.navaid?.id == navaid.id && !state.vorSessionsOffCard.contains($0.id) },
-                            time: state.dataset == nil ? nil : state.currentTime,
+                            time: state.replayTime,
                             expected: { state.expectedRadial($0, at: $1) },
-                            closeSession: { state.vorSessionsOffCard.insert($0) }
+                            closeSession: { state.vorSessionsOffCard.insert($0) },
+                            seek: state.replayTime == nil ? nil : { state.seek(to: $0) }
                         ) {
                             state.selectedNavaid = nil
                             state.selectedVorSession = nil
@@ -77,7 +78,8 @@ struct ContentView: View {
                     // Received, but no station found.
                     HStack {
                         Spacer()
-                        VorSessionCard(session: session) {
+                        VorSessionCard(session: session, time: state.replayTime, expected: { state.expectedRadial(session, at: $0) },
+                                       seek: state.replayTime == nil ? nil : { state.seek(to: $0) }) {
                             state.selectedVorSession = nil
                         }
                         .frame(width: 330)
@@ -92,7 +94,7 @@ struct ContentView: View {
                         .clipShape(RoundedRectangle(cornerRadius: Layout.corner, style: .continuous))
                         .floatingPanel()
                 }
-                if state.dataset != nil {
+                if state.dataset != nil || state.replaysVorOnly {
                     ClockBar(state: state)
                         .frame(maxWidth: 900)
                         // Clear of the map's compass and zoom buttons.
@@ -162,16 +164,6 @@ struct ContentView: View {
         showSources || state.selectedID != nil || state.selectedFlightID != nil || state.selectedPlanID != nil
     }
 
-    private var auroraHelp: String {
-        guard state.showsAurora else { return "Show the aurora forecast (NOAA SWPC OVATION)" }
-        guard let grid = state.aurora else { return "Aurora forecast: none saved near the displayed time" }
-        let format = Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
-        let valid = Date(timeIntervalSince1970: grid.forecast).formatted(format)
-        let observed = Date(timeIntervalSince1970: grid.observation).formatted(format)
-        return "Aurora forecast for \(valid)Z (observed \(observed)Z), NOAA SWPC OVATION.\n"
-            + "Probability of seeing an aurora: shaded from 10 % (faint green), yellow towards 30–40 %, red from 50 %."
-    }
-
     private var controls: some View {
         HStack(spacing: 2) {
             ActivityIndicator(state: state)
@@ -188,27 +180,17 @@ struct ContentView: View {
             .toggleStyle(.button)
             .help("Show the table of aircraft and ships")
 
-            Button {
-                showTable = false
-                zoomRequest += 1
-            } label: {
-                Image(systemName: "scope")
-            }
-            .help("Frame the data on the map")
-            .disabled(state.dataset?.hasPositions != true)
-
             Toggle(isOn: $state.showsNavaids) {
-                Image(systemName: "hexagon")
+                Image(nsImage: NavaidSymbol.toolbarIcon)
             }
             .toggleStyle(.button)
-            .help(state.showsNavaids ? "Radio navigation aids: \(state.navaids.count) VOR, DME and TACAN stations (X-Plane, checked against the AIRAC data); withdrawn ones dashed in grey"
-                  : "Show radio navigation aids (VOR, DME, TACAN)")
+            .help("Show the radio navigation aids")
 
             Toggle(isOn: $state.showsAurora) {
                 Image(systemName: "sparkles")
             }
             .toggleStyle(.button)
-            .help(auroraHelp)
+            .help("Show the aurora forecast")
 
             Menu {
                 Picker("Map style", selection: $style) {
@@ -221,6 +203,21 @@ struct ContentView: View {
             .menuIndicator(.hidden)
             .fixedSize()
             .help("Map style")
+
+            Button(action: state.cycleMyLocation) {
+                Image(systemName: state.myLocationMode == .centered ? "location.fill" : "location")
+                    .foregroundStyle(state.myLocationMode == .off ? Color.primary : Color.accentColor)
+            }
+            .help("Show my position")
+
+            Button {
+                showTable = false
+                zoomRequest += 1
+            } label: {
+                Image(systemName: "scope")
+            }
+            .help("Center the map")
+            .disabled(state.dataset?.hasPositions != true)
         }
         .buttonStyle(.borderless)
         .font(.title3)

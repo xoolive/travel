@@ -60,6 +60,25 @@ struct Navaid: Identifiable, Sendable, Equatable {
 
     var isWithdrawn: Bool { if case .withdrawn = status { true } else { false } }
     var isVORWithdrawn: Bool { if case .vorWithdrawn = status { true } else { false } }
+
+    /// The latest AIRAC cycle listing it ("2612").
+    var airacCycle: String? {
+        sources.first { $0.hasPrefix("AIRAC ") }.map { String($0.dropFirst("AIRAC ".count)) }
+    }
+
+    /// Had a VOR at `time` (seconds; now when nil): it has one, or it was
+    /// withdrawn after that time, i.e. no earlier than the first cycle we
+    /// have without it.
+    func hadVOR(at time: Double?) -> Bool {
+        switch status {
+        case .current, .unlisted:
+            return kind.hasVOR
+        case .vorWithdrawn(let seen), .withdrawn(let seen):
+            guard let time, !seen.isEmpty else { return false }
+            let next = Navaids.cycles.first { $0 > seen }
+            return next.flatMap(Airac.start(of:)).map { time < $0 } ?? true
+        }
+    }
 }
 
 enum Navaids {
@@ -91,9 +110,11 @@ enum Navaids {
 
     /// The one with this identifier and frequency, nearest `near` when several
     /// share them (5 pairs worldwide, always thousands of kilometres apart).
-    static func find(ident: String, frequency: Double?, near: LatLon?) -> Navaid? {
+    /// `time`: when the station was received (seconds), to accept a VOR
+    /// withdrawn since.
+    static func find(ident: String, frequency: Double?, near: LatLon?, at time: Double? = nil) -> Navaid? {
         let candidates = all().filter { navaid in
-            navaid.ident == ident.uppercased() && navaid.kind.hasVOR
+            navaid.ident == ident.uppercased() && navaid.hadVOR(at: time)
                 && (frequency.map { f in navaid.frequency.map { abs($0 - f) < 0.026 } ?? false } ?? true)
         }
         guard let near else { return candidates.first }
@@ -170,6 +191,13 @@ enum Navaids {
     }
 
     /// AIRAC folders with a Navaid baseline, oldest first.
+    /// The AIRAC cycles we have ("1901" … "2612"), from the folder names alone.
+    static let cycles: [String] = {
+        let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/airac")
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
+        return names.filter { $0.hasPrefix("AIRAC_") }.map { String($0.dropFirst("AIRAC_".count)) }.sorted()
+    }()
+
     static var airacFolders: [URL] {
         let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/airac")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []

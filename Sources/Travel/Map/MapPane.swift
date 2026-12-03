@@ -24,9 +24,10 @@ struct MapPane: View {
             aurora: state.showsAurora ? state.aurora : nil,
             navaids: state.showsNavaids ? state.navaids : [],
             selectedNavaid: state.selectedNavaid,
+            myLocation: state.myLocationMode == .off ? nil : state.here,
             vorFans: state.vorSessions.compactMap { session in
                 VorFan(session, declination: state.vorDeclination(session),
-                       time: state.dataset == nil ? nil : state.currentTime, receiver: state.vorReceiver)
+                       time: state.replayTime, receiver: state.vorReceiver)
             },
             style: style,
             focus: focus,

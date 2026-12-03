@@ -5,9 +5,10 @@ import MapKit
 /// line per observation (outliers faint), the median thicker, and the
 /// robust spread as a wedge around it.
 ///
-/// During a replay, only the radials decoded so far, the last one bright,
-/// and the true line from the station to the receiver (a Strava track, or
-/// the user's aircraft) dashed.
+/// During a replay, only a cone around the radial being decoded at that
+/// time (the session's spread wide, orange for an outlier), moving at each
+/// step; the receiver (a Strava track, or the user's aircraft) only
+/// stretches it to reach that far.
 struct VorFan: Equatable {
     var id: String
     var station: LatLon
@@ -15,6 +16,8 @@ struct VorFan: Equatable {
     var bearings: [(bearing: Double, outlier: Bool, current: Bool)]
     var median: Double?
     var spread: Double
+    /// During a replay: the radial being decoded (true bearing), if any.
+    var cone: (bearing: Double, quality: VorSession.Observation.Quality)?
     /// Metres.
     var length: Double
     var receiver: LatLon?
@@ -22,6 +25,7 @@ struct VorFan: Equatable {
     static func == (a: VorFan, b: VorFan) -> Bool {
         a.id == b.id && a.median == b.median && a.bearings.count == b.bearings.count && a.length == b.length
             && a.bearings.firstIndex { $0.current } == b.bearings.firstIndex { $0.current }
+            && a.cone?.bearing == b.cone?.bearing && a.cone?.quality == b.cone?.quality
             && a.receiver?.latitude == b.receiver?.latitude && a.receiver?.longitude == b.receiver?.longitude
     }
 
@@ -31,11 +35,14 @@ struct VorFan: Equatable {
         guard let navaid = session.navaid else { return nil }
         id = session.id
         station = navaid.position
-        let current = time.flatMap { session.current(at: $0) }?.time
-        bearings = session.observations
-            .filter { time == nil || $0.time <= time! }
-            .map { ($0.radial + declination, $0.outlier, $0.time == current) }
-        median = session.radial.map { $0.median + declination }
+        if let time {
+            bearings = []
+            median = nil
+            cone = session.current(at: time).map { ($0.radial + declination, $0.quality) }
+        } else {
+            bearings = session.observations.map { ($0.radial + declination, $0.outlier, false) }
+            median = session.radial.map { $0.median + declination }
+        }
         spread = max(session.radial?.spread ?? 0, 0.2)
         length = min(max((navaid.range ?? 25) * 1852 / 3, 20_000), 60_000)
         self.receiver = receiver
@@ -49,7 +56,15 @@ extension GlobeView.Coordinator {
     static let vorMedianTitle = "vorMedian"
     static let vorWedgeTitle = "vorWedge"
     static let vorCurrentTitle = "vorCurrent"
-    static let vorTruthTitle = "vorTruth"
+    /// The cone of the radial being shown, by its quality.
+    static func vorConeTitle(_ quality: VorSession.Observation.Quality) -> String { "vorCone-\(quality)" }
+
+    static func vorConeColor(_ title: String?) -> NSColor? {
+        guard let title, title.hasPrefix("vorCone-") else { return nil }
+        if title.contains("good") { return .systemGreen }
+        if title.contains("fair") { return .systemYellow }
+        return .systemRed
+    }
 
     func syncVorFans(_ fans: [VorFan], on map: MKMapView) {
         guard fans != shownVorFans else { return }
@@ -68,16 +83,20 @@ extension GlobeView.Coordinator {
                 polygon.title = Self.vorWedgeTitle
                 vorFanOverlays.append(polygon)
             }
+            if let cone = fan.cone {
+                var wedge = [origin] + (0...12).map { point(cone.bearing - fan.spread + Double($0) * fan.spread / 6, fan.length) }
+                let polygon = MKPolygon(coordinates: &wedge, count: wedge.count)
+                polygon.title = Self.vorConeTitle(cone.quality)
+                vorFanOverlays.append(polygon)
+                var line = [origin, point(cone.bearing, fan.length)]
+                let polyline = MKPolyline(coordinates: &line, count: 2)
+                polyline.title = Self.vorConeTitle(cone.quality) + "Axis"
+                vorFanOverlays.append(polyline)
+            }
             for (bearing, outlier, current) in fan.bearings {
                 var line = [origin, point(bearing, fan.length * (outlier ? 0.6 : 1))]
                 let polyline = MKPolyline(coordinates: &line, count: 2)
                 polyline.title = current ? Self.vorCurrentTitle : outlier ? Self.vorOutlierTitle : Self.vorObservationTitle
-                vorFanOverlays.append(polyline)
-            }
-            if let receiver = fan.receiver {
-                var line = [origin, CLLocationCoordinate2D(latitude: receiver.latitude, longitude: receiver.longitude)]
-                let polyline = MKPolyline(coordinates: &line, count: 2)
-                polyline.title = Self.vorTruthTitle
                 vorFanOverlays.append(polyline)
             }
             if let median = fan.median {
@@ -98,8 +117,20 @@ extension GlobeView.Coordinator {
             renderer.lineWidth = 0.8
             return renderer
         }
+        if let polygon = overlay as? MKPolygon, let color = Self.vorConeColor(polygon.title) {
+            let renderer = MKPolygonRenderer(polygon: polygon)
+            renderer.fillColor = color.withAlphaComponent(0.25)
+            renderer.strokeColor = color.withAlphaComponent(0.7)
+            renderer.lineWidth = 0.8
+            return renderer
+        }
         guard let line = overlay as? MKPolyline else { return nil }
         let renderer = MKPolylineRenderer(polyline: line)
+        if let color = Self.vorConeColor(line.title) {
+            renderer.strokeColor = color
+            renderer.lineWidth = 2
+            return renderer
+        }
         switch line.title {
         case Self.vorObservationTitle:
             renderer.strokeColor = NavaidSymbol.color.withAlphaComponent(0.45)
@@ -111,10 +142,6 @@ extension GlobeView.Coordinator {
         case Self.vorCurrentTitle:
             renderer.strokeColor = NSColor.systemYellow
             renderer.lineWidth = 2.2
-        case Self.vorTruthTitle:
-            renderer.strokeColor = NSColor.white.withAlphaComponent(0.9)
-            renderer.lineWidth = 1.5
-            renderer.lineDashPattern = [5, 4]
         case Self.vorMedianTitle:
             renderer.strokeColor = NavaidSymbol.color
             renderer.lineWidth = 2
