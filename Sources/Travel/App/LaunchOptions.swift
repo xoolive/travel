@@ -35,7 +35,7 @@ extension ContentView {
             .filter { url in !backfill.contains { $0.path == url.path } }
         if !urls.isEmpty, !Self.launchOptionsApplied {
             state.add(urls)
-            if urls.contains(where: RecordingLoader.isSupported) { showSources = false }
+            if urls.contains(where: { RecordingLoader.isSupported($0) && !Voracious.isOutput($0) }) { showSources = false }
         }
         // A reopened window must not replay the launch options.
         guard !Self.launchOptionsApplied else { return }

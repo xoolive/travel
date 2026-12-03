@@ -34,7 +34,7 @@ struct MapPane: View {
             onSelect: { state.selectedID = $0 },
             onHoverRadar: { state.hoveredInterrogators = $0 },
             onSelectRadar: { state.selectedRadar = state.selectedRadar == $0 ? nil : $0 },
-            onSelectNavaid: { state.selectedNavaid = state.selectedNavaid == $0 ? nil : $0 }
+            onSelectNavaid: { state.selectNavaid(state.selectedNavaid == $0 ? nil : $0) }
         )
     }
 

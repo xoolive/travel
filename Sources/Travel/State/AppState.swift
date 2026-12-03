@@ -383,7 +383,26 @@ final class AppState {
     private(set) var navaids: [Navaid] = []
     /// The navaid whose card is open.
     var selectedNavaid: String?
-    var selectedNavaidItem: Navaid? { selectedNavaid.flatMap { id in navaids.first { $0.id == id } } }
+    var selectedNavaidItem: Navaid? {
+        selectedNavaid.flatMap { id in navaids.first { $0.id == id } ?? vorSessions.lazy.compactMap(\.navaid).first { $0.id == id } }
+    }
+
+    /// Sessions closed on their station's card (still in Recordings).
+    var vorSessionsOffCard: Set<String> = []
+
+    /// A station chosen on the map: its card, with every session received from it.
+    func selectNavaid(_ id: String?) {
+        selectedNavaid = id
+        selectedVorSession = id.flatMap { id in vorSessions.first { $0.navaid?.id == id }?.id }
+        vorSessionsOffCard = []
+    }
+
+    /// A session chosen in the sidebar: its station's card, that session back on it.
+    func selectVorSession(_ id: String?) {
+        selectedVorSession = id
+        selectedNavaid = id.flatMap { id in vorSessions.first { $0.id == id }?.navaid?.id }
+        if let id { vorSessionsOffCard.remove(id) }
+    }
 
     // MARK: VOR reception (voracious)
 
@@ -397,6 +416,7 @@ final class AppState {
     /// else the frequency nearest the Mac), shows its radials and frames them.
     func addVorSessions(_ urls: [URL]) {
         let near = here
+        let known = vorSessions.compactMap(\.navaid?.position)
         let activity = beginActivity("Reading VOR observations")
         Task {
             let result = await Task.detached(priority: .userInitiated) { () -> ([VorSession], [String]) in
@@ -404,12 +424,21 @@ final class AppState {
                 var errors: [String] = []
                 for url in urls {
                     do {
-                        var session = try Voracious.read(url)
-                        Voracious.identify(&session, near: near)
-                        if session.navaid == nil { errors.append("\(url.lastPathComponent): no VOR on \(session.frequency.map { String(format: "%.2f MHz", $0) } ?? "an unknown frequency")") }
-                        sessions.append(session)
+                        sessions.append(try Voracious.read(url))
                     } catch {
                         errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                    }
+                }
+                // Those with a decoded identifier first: their stations then
+                // place the others (recorded at the same place, often).
+                for k in sessions.indices where sessions[k].ident != nil {
+                    Voracious.identify(&sessions[k], places: known, near: near)
+                }
+                let places = known + sessions.compactMap { $0.confirmed ? $0.navaid?.position : nil }
+                for k in sessions.indices where sessions[k].navaid == nil {
+                    Voracious.identify(&sessions[k], places: places, near: near)
+                    if sessions[k].navaid == nil {
+                        errors.append("\(sessions[k].url.lastPathComponent): no VOR on \(sessions[k].frequency.map { String(format: "%.2f MHz", $0) } ?? "an unknown frequency")")
                     }
                 }
                 return (sessions, errors)
@@ -421,8 +450,7 @@ final class AppState {
             }
             guard let last = result.0.last(where: { $0.navaid != nil }), let navaid = last.navaid else { return }
             if !showsNavaids { showsNavaids = true }
-            selectedVorSession = last.id
-            selectedNavaid = nil
+            selectVorSession(last.id)
             let fan = VorFan(last, declination: vorDeclination(last))
             let end = Geo.destination(navaid.position, bearing: fan?.median ?? 0, distance: fan?.length ?? 20_000)
             requestedFocus = MapFocus(
@@ -443,18 +471,13 @@ final class AppState {
         return LatLon(latitude: latitude, longitude: longitude)
     }
 
-    /// Radials are turned into true bearings with the local magnetic
-    /// declination (WMM, at the station, when received) rather than the
-    /// station declination X-Plane gives (TOU: 0.0°, WMM +1.8° in 2026).
-    var vorLocalDeclination = UserDefaults.standard.bool(forKey: "vor.localDeclination") {
-        didSet { UserDefaults.standard.set(vorLocalDeclination, forKey: "vor.localDeclination") }
-    }
-
-    /// Degrees east, for this session.
+    /// Degrees east: radials become true bearings with the local magnetic
+    /// declination (WMM, at the station, when received), not the station
+    /// declination X-Plane gives (TOU: 0.0°, WMM +1.8° in 2026, which the
+    /// Strava track confirms: median residual −1.7° → +0.1°).
     func vorDeclination(_ session: VorSession) -> Double {
         guard let navaid = session.navaid else { return 0 }
-        if vorLocalDeclination, let start = session.start { return Magnetic.declination(at: navaid.position, time: start) }
-        return navaid.declination ?? 0
+        return Magnetic.declination(at: navaid.position, time: session.start ?? Date().timeIntervalSince1970)
     }
 
     /// The entity carrying the VOR receiver: a Strava track, else the user's aircraft.
@@ -491,7 +514,7 @@ final class AppState {
 
     func removeVorSession(_ id: String) {
         vorSessions.removeAll { $0.id == id }
-        if selectedVorSession == id { selectedVorSession = nil }
+        if selectedVorSession == id { selectVorSession(nil) }
     }
 
     func loadNavaids() {

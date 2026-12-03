@@ -106,7 +106,21 @@ struct SourceList: View {
                         Button(count > 1 ? "Remove \(count) Recordings" : "Remove") { state.remove(item) }
                     }
                 }
-                if state.sources.isEmpty {
+                // Radials decoded by voracious: shown on the map together,
+                // one card at a time.
+                ForEach(state.vorSessions) { session in
+                    VorSessionRow(session: session, selected: session.id == state.selectedVorSession)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            state.selectVorSession(state.selectedVorSession == session.id ? nil : session.id)
+                        }
+                        .help(session.url.path)
+                        .contextMenu {
+                            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([session.url]) }
+                            Button("Remove") { state.removeVorSession(session.id) }
+                        }
+                }
+                if state.sources.isEmpty && state.vorSessions.isEmpty {
                     Text("No recording")
                         .font(.callout)
                         .foregroundStyle(.secondary)
@@ -182,5 +196,51 @@ struct SidebarHeader<Trailing: View>: View {
         // disclosure button of its own on hover, which moved this one.
         .padding(.top, 4)
         .padding(.trailing, Self.trailingInset)
+    }
+}
+
+/// A voracious session in the Recordings section: station, frequency, radial.
+struct VorSessionRow: View {
+    let session: VorSession
+    let selected: Bool
+
+    var body: some View {
+        HStack(alignment: .center, spacing: 6) {
+            if let navaid = session.navaid {
+                Image(nsImage: NavaidSymbol.image(for: navaid, label: false, selected: false))
+            } else {
+                Image(systemName: "hexagon").foregroundStyle(.secondary)
+            }
+            VStack(alignment: .leading, spacing: 1) {
+                HStack(spacing: 6) {
+                    Text(session.navaid?.ident ?? session.ident ?? "VOR").fontWeight(.medium)
+                    if let frequency = session.frequency {
+                        Text(String(format: "%.2f MHz", frequency)).foregroundStyle(.secondary)
+                    }
+                    if let radial = session.radial {
+                        Spacer(minLength: 4)
+                        Text(String(format: "%.1f°", radial.median)).monospacedDigit()
+                    }
+                }
+                Text(subtitle)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+        .padding(.vertical, 1)
+        .padding(.horizontal, 4)
+        .background(selected ? Color.accentColor.opacity(0.25) : .clear, in: RoundedRectangle(cornerRadius: 5))
+    }
+
+    private var subtitle: String {
+        var parts: [String] = []
+        if let start = session.start {
+            parts.append(Date(timeIntervalSince1970: start).formatted(
+                Date.FormatStyle(timeZone: .gmt).year().month(.twoDigits).day(.twoDigits).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)) + "Z")
+        }
+        parts.append("\(session.valid.count)/\(session.observations.count) radials")
+        if session.navaid != nil, !session.confirmed { parts.append("not confirmed") }
+        return parts.joined(separator: " · ")
     }
 }

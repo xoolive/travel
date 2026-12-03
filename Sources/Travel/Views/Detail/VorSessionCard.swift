@@ -7,16 +7,18 @@ struct VorSessionCard: View {
     let session: VorSession
     /// The replay's time, when something is replayed.
     var time: Double?
-    /// Use the WMM declination rather than the station's (X-Plane).
-    @Binding var localDeclination: Bool
     /// The magnetic radial the receiver was really on, at a time (from its track).
     var expected: (Double) -> Double? = { _ in nil }
-    let close: () -> Void
+    /// Off inside a station's card, which has its own.
+    var showsHeader = true
+    var close: () -> Void = {}
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
-            header
-            Divider()
+            if showsHeader {
+                header
+                Divider()
+            }
             if let radial = session.radial {
                 HStack(alignment: .firstTextBaseline) {
                     Text(String(format: "%.1f°", radial.median))
@@ -27,13 +29,9 @@ struct VorSessionCard: View {
                     Spacer()
                     QualityBadge(quality: quality)
                 }
-                Toggle(isOn: $localDeclination) {
-                    Text(declinationText)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-                .toggleStyle(.checkbox)
-                .help("Turn radials into true bearings with the local magnetic declination (World Magnetic Model, at the station, when received) instead of the station declination X-Plane publishes")
+                Text(declinationText)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             }
             if let time { now(time) }
             chart
@@ -60,7 +58,7 @@ struct VorSessionCard: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
-        .padding(14)
+        .padding(showsHeader ? 14 : 0)
     }
 
     /// Decoded minus true radial, for the valid radials with a known receiver position.
@@ -149,18 +147,19 @@ struct VorSessionCard: View {
     /// A rough reading, not a navigation integrity indicator.
     private var quality: QualityBadge.Level {
         guard let radial = session.radial, !session.observations.isEmpty else { return .poor }
+        if session.valid.count < 3 { return .few }
         let share = Double(session.valid.count) / Double(session.observations.count)
         if share >= 0.7, radial.spread < 1 { return .good }
         if share >= 0.4, radial.spread < 3 { return .fair }
         return .poor
     }
 
-    /// Which declination is used, and the other one.
+    /// The declination turning the magnetic radial into a true bearing.
     private var declinationText: String {
-        let station = session.navaid?.declination
-        let local = session.navaid.flatMap { navaid in session.start.map { Magnetic.declination(at: navaid.position, time: $0) } }
-        func text(_ value: Double?) -> String { value.map { String(format: "%.1f° %@", abs($0), $0 < 0 ? "W" : "E") } ?? "unknown" }
-        return "Local declination (WMM) \(text(local)), instead of the station's \(text(station)) (X-Plane)"
+        guard let navaid = session.navaid, let radial = session.radial else { return "Magnetic radial" }
+        let declination = Magnetic.declination(at: navaid.position, time: session.start ?? Date().timeIntervalSince1970)
+        return String(format: "Magnetic radial; %.1f° true with the local declination of %.1f° %@ (WMM)",
+                      (radial.median + declination + 360).truncatingRemainder(dividingBy: 360), abs(declination), declination < 0 ? "W" : "E")
     }
 
     private func row(_ name: String, _ value: String) -> some View {
@@ -178,11 +177,11 @@ struct VorSessionCard: View {
 }
 
 struct QualityBadge: View {
-    enum Level { case good, fair, poor }
+    enum Level { case good, fair, poor, few }
     let quality: Level
 
     var body: some View {
-        Text(quality == .good ? "Good" : quality == .fair ? "Fair" : "Poor")
+        Text(quality == .good ? "Good" : quality == .fair ? "Fair" : quality == .few ? "Too few" : "Poor")
             .font(.caption.weight(.semibold))
             .foregroundStyle(color)
             .padding(.horizontal, 6)
@@ -191,7 +190,7 @@ struct QualityBadge: View {
             .help("Share of radials agreeing with their neighbours, and their spread: a rough reading, not a navigation integrity indicator")
     }
 
-    private var color: Color { quality == .good ? .green : quality == .fair ? .yellow : .red }
+    private var color: Color { quality == .good ? .green : quality == .fair ? .yellow : quality == .few ? .secondary : .red }
 }
 
 enum Morse {

@@ -120,10 +120,13 @@ enum Voracious {
         )
     }
 
-    /// Finds the station: identifier and frequency (unique within thousands
-    /// of kilometres), else the frequency alone nearest `near`.
-    static func identify(_ session: inout VorSession, near: LatLon?) {
-        if let ident = session.ident, let navaid = Navaids.find(ident: ident, frequency: session.frequency, near: near) {
+    /// Finds the station: the decoded identifier and the frequency (unique
+    /// within thousands of kilometres), confirmed. Else, not confirmed, the
+    /// station on that frequency named in the file (`…_ARL.jsonl`,
+    /// `…_BIG-115.1M…`), else the one nearest the stations of other
+    /// sessions (`places`: the same evening's recordings), else nearest `near`.
+    static func identify(_ session: inout VorSession, places: [LatLon] = [], near: LatLon?) {
+        if let ident = session.ident, let navaid = Navaids.find(ident: ident, frequency: session.frequency, near: places.first ?? near) {
             session.navaid = navaid
             session.confirmed = true
             return
@@ -132,9 +135,13 @@ enum Voracious {
         let candidates = Navaids.all().filter { navaid in
             navaid.kind.hasVOR && !navaid.isWithdrawn && navaid.frequency.map { abs($0 - frequency) < 0.026 } ?? false
         }
-        session.navaid = near.flatMap { near in
-            candidates.min { Geo.distance($0.position, near) < Geo.distance($1.position, near) }
-        }
+        let words = Set(session.url.deletingPathExtension().lastPathComponent.uppercased()
+            .split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        let named = candidates.filter { words.contains($0.ident) }
+        let pool = named.isEmpty ? candidates : named
+        let anchors = places.isEmpty ? (near.map { [$0] } ?? []) : places
+        func distance(_ navaid: Navaid) -> Double { anchors.map { Geo.distance(navaid.position, $0) }.min() ?? 0 }
+        session.navaid = anchors.isEmpty && named.count != 1 ? nil : pool.min { distance($0) < distance($1) }
     }
 
     /// Numbers come as numbers or as text ("1.71e-1", "<1.82e-7").

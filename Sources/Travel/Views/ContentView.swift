@@ -55,26 +55,33 @@ struct ContentView: View {
                     }
                     .transition(.opacity)
                 }
-                if let session = state.selectedVorSessionItem {
-                    HStack {
-                        Spacer()
-                        VorSessionCard(
-                            session: session,
-                            time: state.dataset == nil ? nil : state.currentTime,
-                            localDeclination: $state.vorLocalDeclination,
-                            expected: { state.expectedRadial(session, at: $0) }
-                        ) { state.selectedVorSession = nil }
-                            .frame(width: 330)
-                            .floatingPanel(corner: 14)
-                    }
-                    .transition(.opacity)
-                }
+                // A station: what is known of it, and what was received from it.
                 if let navaid = state.selectedNavaidItem {
                     HStack {
                         Spacer()
-                        NavaidCard(navaid: navaid) { state.selectedNavaid = nil }
-                            .frame(width: 300)
-                            .floatingPanel(corner: 14)
+                        NavaidCard(
+                            navaid: navaid,
+                            sessions: state.vorSessions.filter { $0.navaid?.id == navaid.id && !state.vorSessionsOffCard.contains($0.id) },
+                            time: state.dataset == nil ? nil : state.currentTime,
+                            expected: { state.expectedRadial($0, at: $1) },
+                            closeSession: { state.vorSessionsOffCard.insert($0) }
+                        ) {
+                            state.selectedNavaid = nil
+                            state.selectedVorSession = nil
+                        }
+                        .frame(width: 330)
+                        .floatingPanel(corner: 14)
+                    }
+                    .transition(.opacity)
+                } else if let session = state.selectedVorSessionItem {
+                    // Received, but no station found.
+                    HStack {
+                        Spacer()
+                        VorSessionCard(session: session) {
+                            state.selectedVorSession = nil
+                        }
+                        .frame(width: 330)
+                        .floatingPanel(corner: 14)
                     }
                     .transition(.opacity)
                 }
