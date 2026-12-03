@@ -75,14 +75,16 @@ struct AirportLayout: Sendable, Equatable {
         return (try? await download(icao, cached: saved.layout)) ?? saved.layout
     }
 
-    /// The cached layout, and whether it is good enough not to ask OSM again.
+    /// The cached layout, whatever wrote it (Travel, or GeoJSON put there
+    /// from the traffic.js notebooks), and whether it is good enough not to
+    /// ask OSM again: only Travel's own replies to the current query are.
     static func cached(_ icao: String) -> (layout: AirportLayout?, fresh: Bool) {
         let code = icao.uppercased()
         guard code.wholeMatch(of: #/[A-Z0-9]{4}/#) != nil else { return (nil, true) }
         guard let data = try? Data(contentsOf: cache(code)),
-              (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["travel_kinds"] as? String == kinds,
-              let layout = parse(data, icao: code)
-        else { return (nil, false) }
+              let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return (nil, false) }
+        guard let layout = parse(data, icao: code) else { return (nil, false) }
+        guard root["travel_kinds"] as? String == kinds else { return (layout, false) }
         let age = (try? cache(code).resourceValues(forKeys: [.contentModificationDateKey]))?
             .contentModificationDate.map { Date().timeIntervalSince($0) } ?? 0
         return (layout, layout.isComplete || age < retryMissing)

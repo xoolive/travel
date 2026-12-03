@@ -1,0 +1,126 @@
+import AppKit
+import MapKit
+
+/// The radials of a voracious session drawn from their station: one thin
+/// line per observation (outliers faint), the median thicker, and the
+/// robust spread as a wedge around it.
+///
+/// During a replay, only the radials decoded so far, the last one bright,
+/// and the true line from the station to the receiver (a Strava track, or
+/// the user's aircraft) dashed.
+struct VorFan: Equatable {
+    var id: String
+    var station: LatLon
+    /// True bearings, degrees: observation radials plus the station declination.
+    var bearings: [(bearing: Double, outlier: Bool, current: Bool)]
+    var median: Double?
+    var spread: Double
+    /// Metres.
+    var length: Double
+    var receiver: LatLon?
+
+    static func == (a: VorFan, b: VorFan) -> Bool {
+        a.id == b.id && a.median == b.median && a.bearings.count == b.bearings.count && a.length == b.length
+            && a.bearings.firstIndex { $0.current } == b.bearings.firstIndex { $0.current }
+            && a.receiver?.latitude == b.receiver?.latitude && a.receiver?.longitude == b.receiver?.longitude
+    }
+
+    /// `time`: the replay's, nil when nothing is replayed (every radial shown).
+    /// `declination`: degrees east, turning magnetic radials into true bearings.
+    init?(_ session: VorSession, declination: Double, time: Double? = nil, receiver: LatLon? = nil) {
+        guard let navaid = session.navaid else { return nil }
+        id = session.id
+        station = navaid.position
+        let current = time.flatMap { session.current(at: $0) }?.time
+        bearings = session.observations
+            .filter { time == nil || $0.time <= time! }
+            .map { ($0.radial + declination, $0.outlier, $0.time == current) }
+        median = session.radial.map { $0.median + declination }
+        spread = max(session.radial?.spread ?? 0, 0.2)
+        length = min(max((navaid.range ?? 25) * 1852 / 3, 20_000), 60_000)
+        self.receiver = receiver
+        if let receiver { length = max(length, Geo.distance(navaid.position, receiver) * 1.3) }
+    }
+}
+
+extension GlobeView.Coordinator {
+    static let vorObservationTitle = "vorObservation"
+    static let vorOutlierTitle = "vorOutlier"
+    static let vorMedianTitle = "vorMedian"
+    static let vorWedgeTitle = "vorWedge"
+    static let vorCurrentTitle = "vorCurrent"
+    static let vorTruthTitle = "vorTruth"
+
+    func syncVorFans(_ fans: [VorFan], on map: MKMapView) {
+        guard fans != shownVorFans else { return }
+        map.removeOverlays(vorFanOverlays)
+        vorFanOverlays = []
+        shownVorFans = fans
+        for fan in fans {
+            func point(_ bearing: Double, _ distance: Double) -> CLLocationCoordinate2D {
+                let p = Geo.destination(fan.station, bearing: bearing, distance: distance)
+                return CLLocationCoordinate2D(latitude: p.latitude, longitude: p.longitude)
+            }
+            let origin = CLLocationCoordinate2D(latitude: fan.station.latitude, longitude: fan.station.longitude)
+            if let median = fan.median {
+                var wedge = [origin] + (0...12).map { point(median - fan.spread + Double($0) * fan.spread / 6, fan.length) }
+                let polygon = MKPolygon(coordinates: &wedge, count: wedge.count)
+                polygon.title = Self.vorWedgeTitle
+                vorFanOverlays.append(polygon)
+            }
+            for (bearing, outlier, current) in fan.bearings {
+                var line = [origin, point(bearing, fan.length * (outlier ? 0.6 : 1))]
+                let polyline = MKPolyline(coordinates: &line, count: 2)
+                polyline.title = current ? Self.vorCurrentTitle : outlier ? Self.vorOutlierTitle : Self.vorObservationTitle
+                vorFanOverlays.append(polyline)
+            }
+            if let receiver = fan.receiver {
+                var line = [origin, CLLocationCoordinate2D(latitude: receiver.latitude, longitude: receiver.longitude)]
+                let polyline = MKPolyline(coordinates: &line, count: 2)
+                polyline.title = Self.vorTruthTitle
+                vorFanOverlays.append(polyline)
+            }
+            if let median = fan.median {
+                var line = [origin, point(median, fan.length * 1.1)]
+                let polyline = MKPolyline(coordinates: &line, count: 2)
+                polyline.title = Self.vorMedianTitle
+                vorFanOverlays.append(polyline)
+            }
+        }
+        map.addOverlays(vorFanOverlays, level: .aboveLabels)
+    }
+
+    func vorFanRenderer(for overlay: MKOverlay) -> MKOverlayRenderer? {
+        if let polygon = overlay as? MKPolygon, polygon.title == Self.vorWedgeTitle {
+            let renderer = MKPolygonRenderer(polygon: polygon)
+            renderer.fillColor = NavaidSymbol.color.withAlphaComponent(0.22)
+            renderer.strokeColor = NavaidSymbol.color.withAlphaComponent(0.6)
+            renderer.lineWidth = 0.8
+            return renderer
+        }
+        guard let line = overlay as? MKPolyline else { return nil }
+        let renderer = MKPolylineRenderer(polyline: line)
+        switch line.title {
+        case Self.vorObservationTitle:
+            renderer.strokeColor = NavaidSymbol.color.withAlphaComponent(0.45)
+            renderer.lineWidth = 1
+        case Self.vorOutlierTitle:
+            renderer.strokeColor = NSColor.systemOrange.withAlphaComponent(0.6)
+            renderer.lineWidth = 1
+            renderer.lineDashPattern = [3, 3]
+        case Self.vorCurrentTitle:
+            renderer.strokeColor = NSColor.systemYellow
+            renderer.lineWidth = 2.2
+        case Self.vorTruthTitle:
+            renderer.strokeColor = NSColor.white.withAlphaComponent(0.9)
+            renderer.lineWidth = 1.5
+            renderer.lineDashPattern = [5, 4]
+        case Self.vorMedianTitle:
+            renderer.strokeColor = NavaidSymbol.color
+            renderer.lineWidth = 2
+        default:
+            return nil
+        }
+        return renderer
+    }
+}

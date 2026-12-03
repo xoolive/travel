@@ -106,13 +106,19 @@ final class AppState {
         for icao in [plan.departure, plan.destination] { requestLayout(icao) }
     }
 
-    /// Runways and stands from OSM (cached), shown once they arrive.
+    /// Runways and stands from OSM: the file on disk at once, whatever its
+    /// age; asked again in the background when it is not a reply to the
+    /// current query, and replaced if the answer is not worse.
     private func requestLayout(_ icao: String) {
         guard !layoutRequested.contains(icao) else { return }
         layoutRequested.insert(icao)
         Task {
             let saved = await Task.detached(priority: .utility) { AirportLayout.cached(icao) }.value
             var layout = saved.layout
+            if let layout {
+                airportLayouts[icao] = layout
+                refreshLayoutMarks()
+            }
             if !saved.fresh {
                 let activity = beginActivity("\(icao) airport layout (OpenStreetMap)")
                 do {
@@ -378,6 +384,115 @@ final class AppState {
     /// The navaid whose card is open.
     var selectedNavaid: String?
     var selectedNavaidItem: Navaid? { selectedNavaid.flatMap { id in navaids.first { $0.id == id } } }
+
+    // MARK: VOR reception (voracious)
+
+    /// Sessions decoded by voracious, dropped on the window.
+    private(set) var vorSessions: [VorSession] = []
+    /// The session whose card is open.
+    var selectedVorSession: String?
+    var selectedVorSessionItem: VorSession? { selectedVorSession.flatMap { id in vorSessions.first { $0.id == id } } }
+
+    /// Reads voracious output, finds the station (identifier and frequency;
+    /// else the frequency nearest the Mac), shows its radials and frames them.
+    func addVorSessions(_ urls: [URL]) {
+        let near = here
+        let activity = beginActivity("Reading VOR observations")
+        Task {
+            let result = await Task.detached(priority: .userInitiated) { () -> ([VorSession], [String]) in
+                var sessions: [VorSession] = []
+                var errors: [String] = []
+                for url in urls {
+                    do {
+                        var session = try Voracious.read(url)
+                        Voracious.identify(&session, near: near)
+                        if session.navaid == nil { errors.append("\(url.lastPathComponent): no VOR on \(session.frequency.map { String(format: "%.2f MHz", $0) } ?? "an unknown frequency")") }
+                        sessions.append(session)
+                    } catch {
+                        errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                    }
+                }
+                return (sessions, errors)
+            }.value
+            endActivity(activity, error: result.1.isEmpty ? nil : result.1.joined(separator: "\n"))
+            for session in result.0 {
+                vorSessions.removeAll { $0.id == session.id }
+                vorSessions.append(session)
+            }
+            guard let last = result.0.last(where: { $0.navaid != nil }), let navaid = last.navaid else { return }
+            if !showsNavaids { showsNavaids = true }
+            selectedVorSession = last.id
+            selectedNavaid = nil
+            let fan = VorFan(last, declination: vorDeclination(last))
+            let end = Geo.destination(navaid.position, bearing: fan?.median ?? 0, distance: fan?.length ?? 20_000)
+            requestedFocus = MapFocus(
+                id: UUID(),
+                center: LatLon(latitude: (navaid.position.latitude + end.latitude) / 2, longitude: (navaid.position.longitude + end.longitude) / 2),
+                extent: (fan?.length ?? 20_000) * 1.6, frame: true, closest: 15_000
+            )
+            placeOnVorSession()
+        }
+    }
+
+    /// Where the VOR receiver is now: a Strava track when one is loaded,
+    /// else the user's aircraft.
+    var vorReceiver: LatLon? {
+        guard dataset != nil else { return nil }
+        let receiver = entities.first { Strava.isEntity($0.id) } ?? mineID.flatMap { id in entities.first { $0.id == id } }
+        guard let latitude = receiver?.latitude, let longitude = receiver?.longitude else { return nil }
+        return LatLon(latitude: latitude, longitude: longitude)
+    }
+
+    /// Radials are turned into true bearings with the local magnetic
+    /// declination (WMM, at the station, when received) rather than the
+    /// station declination X-Plane gives (TOU: 0.0°, WMM +1.8° in 2026).
+    var vorLocalDeclination = UserDefaults.standard.bool(forKey: "vor.localDeclination") {
+        didSet { UserDefaults.standard.set(vorLocalDeclination, forKey: "vor.localDeclination") }
+    }
+
+    /// Degrees east, for this session.
+    func vorDeclination(_ session: VorSession) -> Double {
+        guard let navaid = session.navaid else { return 0 }
+        if vorLocalDeclination, let start = session.start { return Magnetic.declination(at: navaid.position, time: start) }
+        return navaid.declination ?? 0
+    }
+
+    /// The entity carrying the VOR receiver: a Strava track, else the user's aircraft.
+    var vorReceiverID: String? {
+        dataset?.series.first { Strava.isEntity($0.id) }?.id ?? mineID
+    }
+
+    /// The magnetic radial the receiver was really on, at the middle of the
+    /// window ending at `time`: true bearing from the station, minus the
+    /// station declination.
+    func expectedRadial(_ session: VorSession, at time: Double) -> Double? {
+        guard let navaid = session.navaid, let id = vorReceiverID,
+              let position = dataset?.position(of: id, at: time - Voracious.window / 2) else { return nil }
+        let bearing = Geo.bearing(navaid.position, position) - vorDeclination(session)
+        return (bearing + 360).truncatingRemainder(dividingBy: 360)
+    }
+
+    /// With a recording that covers a VOR session: paused a few seconds
+    /// before its first radial, the map framed on the station and the receiver.
+    func placeOnVorSession() {
+        guard let dataset, !dataset.isLive, let session = selectedVorSessionItem ?? vorSessions.last,
+              let start = session.start, let navaid = session.navaid,
+              start >= rangeStart, start <= rangeEnd else { return }
+        isPlaying = false
+        currentTime = max(rangeStart, start - 5)
+        guard let id = vorReceiverID, let receiver = dataset.position(of: id, at: start) else { return }
+        requestedFocus = MapFocus(
+            id: UUID(),
+            center: LatLon(latitude: (navaid.position.latitude + receiver.latitude) / 2,
+                           longitude: (navaid.position.longitude + receiver.longitude) / 2),
+            extent: Geo.distance(navaid.position, receiver) * 1.3, frame: true, closest: 5_000
+        )
+    }
+
+    func removeVorSession(_ id: String) {
+        vorSessions.removeAll { $0.id == id }
+        if selectedVorSession == id { selectedVorSession = nil }
+    }
 
     func loadNavaids() {
         guard navaids.isEmpty else { return }
@@ -978,7 +1093,16 @@ final class AppState {
     // MARK: Recordings
 
     /// Adds files to the sidebar and shows them.
-    func add(_ urls: [URL]) {
+    func add(_ dropped: [URL]) {
+        // Radials decoded by voracious, not aircraft.
+        let vors = dropped.filter(Voracious.isOutput)
+        if !vors.isEmpty { addVorSessions(vors) }
+        let urls = dropped.filter { !Voracious.isOutput($0) }
+        guard !urls.isEmpty else { return }
+        addRecordings(urls)
+    }
+
+    private func addRecordings(_ urls: [URL]) {
         // A recording named after a flight (20261120_AA89822045_RJTT_LFPG)
         // brings its plan when it is beside it, or in the data tree
         // (rs1090/2026/… and b2b/2026/…): its aircraft is then the user's.
@@ -1321,6 +1445,7 @@ final class AppState {
                 let dataset = Dataset(name: name, isLive: false, database: database)
                 dataset.merge(series)
                 show(dataset)
+                placeOnVorSession()
             } catch is CancellationError {
                 return
             } catch {

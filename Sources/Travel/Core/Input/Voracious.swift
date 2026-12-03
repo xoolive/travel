@@ -1,0 +1,155 @@
+import Foundation
+
+/// VOR observations decoded by voracious (desperado), one JSON object per
+/// line: `{"timestamp", "radial_deg", "frequency_mhz", "signal_quality":
+/// {"snr_30hz_db", "snr_9960hz_db", "lock_quality", "radial_variance", …},
+/// "ident"}`, one line per radial window (3 s by default).
+struct VorSession: Identifiable, Sendable {
+    struct Observation: Sendable, Identifiable {
+        var time: Double
+        /// Magnetic radial, degrees.
+        var radial: Double
+        var snr30: Double?
+        var snr9960: Double?
+        var lock: Double?
+        var variance: Double?
+        var ident: String?
+        /// Far from its neighbours: voracious' own metrics do not flag
+        /// these (the TOU recording: same SNR and lock as the good ones).
+        var outlier = false
+        var id: Double { time }
+    }
+
+    let id: String
+    let url: URL
+    var frequency: Double?
+    var observations: [Observation]
+    /// The identifier decoded most often.
+    var ident: String?
+    var navaid: Navaid?
+    /// Identifier and frequency both match the station.
+    var confirmed = false
+
+    var valid: [Observation] { observations.filter { !$0.outlier } }
+
+    /// Circular median of the valid radials and their robust spread
+    /// (1.4826 × median absolute deviation), degrees.
+    var radial: (median: Double, spread: Double)? {
+        let radials = valid.map(\.radial)
+        guard let median = Self.circularMedian(radials) else { return nil }
+        let deviations = radials.map { abs(Self.wrap180($0 - median)) }
+        return (median, 1.4826 * (Self.median(deviations) ?? 0))
+    }
+
+    /// The radial being shown at `time`: the last one decoded, for the
+    /// length of its window (3 s), then none until the next.
+    func current(at time: Double) -> Observation? {
+        guard let last = observations.last(where: { $0.time <= time }), time - last.time < Voracious.window else { return nil }
+        return last
+    }
+
+    var start: Double? { observations.first?.time }
+    var end: Double? { observations.last?.time }
+
+    static func wrap180(_ angle: Double) -> Double {
+        var a = angle.truncatingRemainder(dividingBy: 360)
+        if a > 180 { a -= 360 }
+        if a <= -180 { a += 360 }
+        return a
+    }
+
+    static func median(_ values: [Double]) -> Double? {
+        guard !values.isEmpty else { return nil }
+        let sorted = values.sorted()
+        let n = sorted.count
+        return n % 2 == 1 ? sorted[n / 2] : (sorted[n / 2 - 1] + sorted[n / 2]) / 2
+    }
+
+    /// The angle minimising the summed angular distance, among the values.
+    static func circularMedian(_ angles: [Double]) -> Double? {
+        angles.min { a, b in
+            angles.reduce(0) { $0 + abs(wrap180($1 - a)) } < angles.reduce(0) { $0 + abs(wrap180($1 - b)) }
+        }
+    }
+}
+
+enum Voracious {
+    /// A radial further than this from the median of its neighbours is an outlier.
+    static let outlierDegrees = 5.0
+    /// Neighbours on each side for that median.
+    static let neighbours = 3
+    /// voracious' radial window, seconds: an observation's timestamp ends it.
+    static let window = 3.0
+
+    /// The first line has a radial: voracious, not jet1090.
+    static func isOutput(_ url: URL) -> Bool {
+        guard url.pathExtension.lowercased() == "jsonl" || url.lastPathComponent.lowercased().hasSuffix(".json"),
+              let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        let head = String(decoding: (try? handle.read(upToCount: 4096)) ?? Data(), as: UTF8.self)
+        return head.contains("\"radial_deg\"")
+    }
+
+    static func read(_ url: URL) throws -> VorSession {
+        let text = try String(contentsOf: url, encoding: .utf8)
+        var observations: [VorSession.Observation] = []
+        var frequencies: [Double: Int] = [:]
+        var idents: [String: Int] = [:]
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let time = (object["timestamp"] as? NSNumber)?.doubleValue,
+                  let radial = (object["radial_deg"] as? NSNumber)?.doubleValue else { continue }
+            let quality = object["signal_quality"] as? [String: Any] ?? [:]
+            if let f = (object["frequency_mhz"] as? NSNumber)?.doubleValue { frequencies[f, default: 0] += 1 }
+            let ident = (object["ident"] as? String).flatMap { $0.isEmpty ? nil : $0.uppercased() }
+            if let ident { idents[ident, default: 0] += 1 }
+            observations.append(VorSession.Observation(
+                time: time, radial: radial,
+                snr30: number(quality["snr_30hz_db"]), snr9960: number(quality["snr_9960hz_db"]),
+                lock: number(quality["lock_quality"]), variance: number(quality["radial_variance"]),
+                ident: ident
+            ))
+        }
+        observations.sort { $0.time < $1.time }
+        flagOutliers(&observations)
+        return VorSession(
+            id: url.path, url: url,
+            frequency: frequencies.max { $0.value < $1.value }?.key,
+            observations: observations,
+            ident: idents.max { $0.value < $1.value }?.key
+        )
+    }
+
+    /// Finds the station: identifier and frequency (unique within thousands
+    /// of kilometres), else the frequency alone nearest `near`.
+    static func identify(_ session: inout VorSession, near: LatLon?) {
+        if let ident = session.ident, let navaid = Navaids.find(ident: ident, frequency: session.frequency, near: near) {
+            session.navaid = navaid
+            session.confirmed = true
+            return
+        }
+        guard let frequency = session.frequency else { return }
+        let candidates = Navaids.all().filter { navaid in
+            navaid.kind.hasVOR && !navaid.isWithdrawn && navaid.frequency.map { abs($0 - frequency) < 0.026 } ?? false
+        }
+        session.navaid = near.flatMap { near in
+            candidates.min { Geo.distance($0.position, near) < Geo.distance($1.position, near) }
+        }
+    }
+
+    /// Numbers come as numbers or as text ("1.71e-1", "<1.82e-7").
+    private static func number(_ value: Any?) -> Double? {
+        if let number = value as? NSNumber { return number.doubleValue }
+        guard let text = value as? String else { return nil }
+        return Double(text.trimmingCharacters(in: CharacterSet(charactersIn: "<> ")))
+    }
+
+    private static func flagOutliers(_ observations: inout [VorSession.Observation]) {
+        let radials = observations.map(\.radial)
+        for k in observations.indices {
+            let window = radials[max(0, k - neighbours)...min(radials.count - 1, k + neighbours)]
+            guard window.count >= 3, let median = VorSession.circularMedian(Array(window)) else { continue }
+            observations[k].outlier = abs(VorSession.wrap180(radials[k] - median)) > outlierDegrees
+        }
+    }
+}

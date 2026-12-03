@@ -55,6 +55,20 @@ struct ContentView: View {
                     }
                     .transition(.opacity)
                 }
+                if let session = state.selectedVorSessionItem {
+                    HStack {
+                        Spacer()
+                        VorSessionCard(
+                            session: session,
+                            time: state.dataset == nil ? nil : state.currentTime,
+                            localDeclination: $state.vorLocalDeclination,
+                            expected: { state.expectedRadial(session, at: $0) }
+                        ) { state.selectedVorSession = nil }
+                            .frame(width: 330)
+                            .floatingPanel(corner: 14)
+                    }
+                    .transition(.opacity)
+                }
                 if let navaid = state.selectedNavaidItem {
                     HStack {
                         Spacer()

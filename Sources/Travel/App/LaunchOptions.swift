@@ -202,6 +202,15 @@ extension ContentView {
                 try? png.write(to: URL(fileURLWithPath: options[i + 1]))
             }
         }
+        // --declination LAT,LON,YEAR: the WMM declination there and then.
+        if let i = options.firstIndex(of: "--declination"), i + 1 < options.count {
+            let v = options[i + 1].split(separator: ",").compactMap { Double($0) }
+            if v.count == 3 {
+                let time = (v[2] - 1970) * 365.25 * 86400
+                print(String(format: "declination %.3f", Magnetic.declination(at: LatLon(latitude: v[0], longitude: v[1]), time: time)))
+                fflush(stdout)
+            }
+        }
         // --history: print the History section, with what cannot be read.
         if options.contains("--history") {
             let years = await Task.detached { History.scan(flights: Flighty.ownFlights(manual: true)) }.value

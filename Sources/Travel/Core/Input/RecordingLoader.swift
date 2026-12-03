@@ -25,7 +25,7 @@ enum RecordingLoader {
 
     static func isSupported(_ url: URL) -> Bool {
         let name = url.lastPathComponent.lowercased()
-        return suffixes.contains { name.hasSuffix($0) } || Flightradar24.isExport(url)
+        return suffixes.contains { name.hasSuffix($0) } || Flightradar24.isExport(url) || Strava.isExport(url)
     }
 
     /// Blocking; call off the main thread. `progress` receives 0...1.
@@ -41,8 +41,8 @@ enum RecordingLoader {
                 progress((Double(fileIndex) + min(1, fraction)) / Double(urls.count))
             }
 
-            if Flightradar24.isExport(url) {
-                let messages = try Flightradar24.read(url).messages
+            if Flightradar24.isExport(url) || Strava.isExport(url) {
+                let messages = Strava.isExport(url) ? try Strava.read(url) : try Flightradar24.read(url).messages
                 pipeline.finish()
                 for message in messages { pipeline.master.ingest(message: message) }
                 report(1)

@@ -61,6 +61,8 @@ struct GlobeView: NSViewRepresentable {
     /// Radio navigation aids, when the layer is on.
     var navaids: [Navaid] = []
     var selectedNavaid: String?
+    /// Radials decoded by voracious, from their station.
+    var vorFans: [VorFan] = []
     var style: GlobeStyle
     var focus: MapFocus?
     /// Incremented to frame the data closely.
@@ -95,6 +97,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.onHoverRadar = onHoverRadar
         coordinator.onSelectRadar = onSelectRadar
         coordinator.onSelectNavaid = onSelectNavaid
+        coordinator.syncVorFans(vorFans, on: map)
         if coordinator.navaids.count != navaids.count || coordinator.selectedNavaid != selectedNavaid {
             coordinator.navaids = navaids
             coordinator.selectedNavaid = selectedNavaid
@@ -191,6 +194,8 @@ struct GlobeView: NSViewRepresentable {
         var selectedNavaid: String?
         var shownSelectedNavaid: String?
         var navaidHoverCard: NSView?
+        var shownVorFans: [VorFan] = []
+        var vorFanOverlays: [MKOverlay] = []
         var onSelectNavaid: (String) -> Void = { _ in }
 
         var mineID: String?
@@ -387,6 +392,7 @@ struct GlobeView: NSViewRepresentable {
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if overlay is AuroraOverlay { return AuroraRenderer(overlay: overlay) }
             if let renderer = surfaceRenderer(for: overlay) { return renderer }
+            if let renderer = vorFanRenderer(for: overlay) { return renderer }
             if let wedge = overlay as? MKPolygon, wedge.title == DebugRadials.wedgeTitle {
                 let renderer = MKPolygonRenderer(polygon: wedge)
                 renderer.fillColor = NSColor.systemTeal.withAlphaComponent(0.2)
