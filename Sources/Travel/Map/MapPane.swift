@@ -22,12 +22,15 @@ struct MapPane: View {
             mineNote: state.mineNote,
             centerline: state.mineAlignment?.ongoing == true ? state.mineCenterline : [],
             aurora: state.showsAurora ? state.aurora : nil,
+            navaids: state.showsNavaids ? state.navaids : [],
+            selectedNavaid: state.selectedNavaid,
             style: style,
             focus: focus,
             zoomRequest: zoomRequest,
             onSelect: { state.selectedID = $0 },
             onHoverRadar: { state.hoveredInterrogators = $0 },
-            onSelectRadar: { state.selectedRadar = state.selectedRadar == $0 ? nil : $0 }
+            onSelectRadar: { state.selectedRadar = state.selectedRadar == $0 ? nil : $0 },
+            onSelectNavaid: { state.selectedNavaid = state.selectedNavaid == $0 ? nil : $0 }
         )
     }
 

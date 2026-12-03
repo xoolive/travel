@@ -58,6 +58,9 @@ struct GlobeView: NSViewRepresentable {
     var centerline: [LatLon] = []
     /// Aurora forecast shown as shading, when the layer is on.
     var aurora: AuroraGrid?
+    /// Radio navigation aids, when the layer is on.
+    var navaids: [Navaid] = []
+    var selectedNavaid: String?
     var style: GlobeStyle
     var focus: MapFocus?
     /// Incremented to frame the data closely.
@@ -65,6 +68,7 @@ struct GlobeView: NSViewRepresentable {
     var onSelect: (String) -> Void
     var onHoverRadar: ([String]) -> Void = { _ in }
     var onSelectRadar: (String) -> Void = { _ in }
+    var onSelectNavaid: (String) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -81,6 +85,7 @@ struct GlobeView: NSViewRepresentable {
             pitch: 0,
             heading: 0
         )
+        DebugRadials.add(to: map)
         return map
     }
 
@@ -89,6 +94,12 @@ struct GlobeView: NSViewRepresentable {
         coordinator.onSelect = onSelect
         coordinator.onHoverRadar = onHoverRadar
         coordinator.onSelectRadar = onSelectRadar
+        coordinator.onSelectNavaid = onSelectNavaid
+        if coordinator.navaids.count != navaids.count || coordinator.selectedNavaid != selectedNavaid {
+            coordinator.navaids = navaids
+            coordinator.selectedNavaid = selectedNavaid
+            coordinator.syncNavaids(on: map)
+        }
         if coordinator.style != style {
             coordinator.style = style
             coordinator.applyStyle(to: map)
@@ -174,6 +185,13 @@ struct GlobeView: NSViewRepresentable {
         var planSignature: [Double] = []
 
         var radarAnnotations: [String: RadarAnnotation] = [:]
+        var navaids: [Navaid] = []
+        var navaidAnnotations: [String: NavaidAnnotation] = [:]
+        var navaidLabels = false
+        var selectedNavaid: String?
+        var shownSelectedNavaid: String?
+        var navaidHoverCard: NSView?
+        var onSelectNavaid: (String) -> Void = { _ in }
 
         var mineID: String?
         var mineNote: String?
@@ -296,6 +314,15 @@ struct GlobeView: NSViewRepresentable {
                 view.blink(every: radar.mark.blinking ? radar.mark.period ?? 4 : nil)
                 return view
             }
+            if let navaid = annotation as? NavaidAnnotation { return navaidView(navaid, on: mapView) }
+            if let station = annotation as? DebugRadials.StationAnnotation {
+                let view = MKAnnotationView(annotation: station, reuseIdentifier: nil)
+                let image = DebugRadials.image(station.label, hasDME: station.hasDME)
+                view.image = image
+                view.centerOffset = CGPoint(x: image.size.width / 2 - DebugRadials.symbolCenter, y: 0)
+                view.displayPriority = .required
+                return view
+            }
             if let mark = annotation as? MarkAnnotation {
                 let view = MKAnnotationView(annotation: mark, reuseIdentifier: nil)
                 if mark.mark.kind == .runway {
@@ -360,6 +387,13 @@ struct GlobeView: NSViewRepresentable {
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if overlay is AuroraOverlay { return AuroraRenderer(overlay: overlay) }
             if let renderer = surfaceRenderer(for: overlay) { return renderer }
+            if let wedge = overlay as? MKPolygon, wedge.title == DebugRadials.wedgeTitle {
+                let renderer = MKPolygonRenderer(polygon: wedge)
+                renderer.fillColor = NSColor.systemTeal.withAlphaComponent(0.2)
+                renderer.strokeColor = NSColor.systemTeal.withAlphaComponent(0.6)
+                renderer.lineWidth = 0.8
+                return renderer
+            }
             guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let renderer = MKPolylineRenderer(polyline: line)
             if line.title == Self.planTitle || line.title == Self.filedPlanTitle {
@@ -367,6 +401,11 @@ struct GlobeView: NSViewRepresentable {
                 renderer.strokeColor = (filed ? NSColor.systemGray : NSColor.systemPurple).withAlphaComponent(filed ? 0.7 : 0.9)
                 renderer.lineWidth = filed ? 1.5 : 2
                 renderer.lineDashPattern = [6, 4]
+                return renderer
+            }
+            if line.title == DebugRadials.lineTitle {
+                renderer.strokeColor = .systemTeal
+                renderer.lineWidth = 1.5
                 return renderer
             }
             if line.title == Self.intentTitle {
@@ -424,6 +463,11 @@ struct GlobeView: NSViewRepresentable {
                 onSelectRadar(radar.mark.id)
                 return
             }
+            if let navaid = view.annotation as? NavaidAnnotation {
+                mapView.deselectAnnotation(navaid, animated: false)
+                onSelectNavaid(navaid.navaid.id)
+                return
+            }
             guard let annotation = view.annotation as? TargetAnnotation else { return }
             // MapKit must not keep a selection of its own: clicking the map
             // would clear it, and clicking the same target again would be ignored.
@@ -466,6 +510,8 @@ struct GlobeView: NSViewRepresentable {
             // Once the camera has settled, not during a gesture.
             applyStyle(to: mapView)
             syncSurfaces(surfaces, on: mapView)
+            hoverNavaid(nil, on: mapView)
+            syncNavaids(on: mapView)
             // Aircraft left in place while out of view catch up.
             if let lastTargets { syncTargets(lastTargets.entities, highlighted: lastTargets.highlighted, on: mapView) }
         }

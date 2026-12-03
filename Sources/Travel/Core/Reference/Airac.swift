@@ -131,7 +131,7 @@ enum Airac {
         return index.points.isEmpty ? nil : index
     }
 
-    private static func unzip(_ zip: URL) -> Data? {
+    static func unzip(_ zip: URL) -> Data? {
         guard FileManager.default.fileExists(atPath: zip.path) else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")

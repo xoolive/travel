@@ -55,6 +55,15 @@ struct ContentView: View {
                     }
                     .transition(.opacity)
                 }
+                if let navaid = state.selectedNavaidItem {
+                    HStack {
+                        Spacer()
+                        NavaidCard(navaid: navaid) { state.selectedNavaid = nil }
+                            .frame(width: 300)
+                            .floatingPanel(corner: 14)
+                    }
+                    .transition(.opacity)
+                }
                 Spacer(minLength: 0)
                 if showTable {
                     // A drawer above the clock: at most half the window.
@@ -166,6 +175,13 @@ struct ContentView: View {
             }
             .help("Frame the data on the map")
             .disabled(state.dataset?.hasPositions != true)
+
+            Toggle(isOn: $state.showsNavaids) {
+                Image(systemName: "hexagon")
+            }
+            .toggleStyle(.button)
+            .help(state.showsNavaids ? "Radio navigation aids: \(state.navaids.count) VOR, DME and TACAN stations (X-Plane, checked against the AIRAC data); withdrawn ones dashed in grey"
+                  : "Show radio navigation aids (VOR, DME, TACAN)")
 
             Toggle(isOn: $state.showsAurora) {
                 Image(systemName: "sparkles")

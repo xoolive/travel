@@ -321,11 +321,16 @@ final class AppState {
         }
         reloadOwnFlights()
         startUpcomingPlans()
+        if showsNavaids { loadNavaids() }
         // The globe turns towards where the Mac is, unless data came first.
+        // Debugging: the map opens on the radials asked for at launch.
+        if let focus = DebugRadials.focus { requestedFocus = focus }
         locator.locate { [weak self] here in
             self?.here = here
             // Not over a recording being opened, which turns the map to its data.
-            guard let self, self.dataset == nil, self.selection.isEmpty, self.requestedFocus == nil else { return }
+            // Nor over the radials asked for at launch (debugging).
+            guard let self, self.dataset == nil, self.selection.isEmpty, self.requestedFocus == nil,
+                  DebugRadials.requested.isEmpty else { return }
             self.requestedFocus = MapFocus(id: UUID(), center: here, extent: 0)
         }
     }
@@ -356,6 +361,31 @@ final class AppState {
         let center = followedPosition()
         for feed in feeds.values {
             (feed as? AirframesFeed)?.center = center
+        }
+    }
+
+    // MARK: Radio navigation aids layer
+
+    /// VORs, DMEs and TACANs are shown: read the first time it is turned on.
+    var showsNavaids = UserDefaults.standard.bool(forKey: "map.navaids") {
+        didSet {
+            UserDefaults.standard.set(showsNavaids, forKey: "map.navaids")
+            if showsNavaids { loadNavaids() } else { selectedNavaid = nil }
+        }
+    }
+
+    private(set) var navaids: [Navaid] = []
+    /// The navaid whose card is open.
+    var selectedNavaid: String?
+    var selectedNavaidItem: Navaid? { selectedNavaid.flatMap { id in navaids.first { $0.id == id } } }
+
+    func loadNavaids() {
+        guard navaids.isEmpty else { return }
+        let activity = beginActivity("Reading navaids (X-Plane, AIRAC)")
+        Task {
+            let all = await Task.detached(priority: .userInitiated) { Navaids.all() }.value
+            navaids = all
+            endActivity(activity, error: all.isEmpty ? "No navaid in \(Navaids.url.path)" : nil)
         }
     }
 

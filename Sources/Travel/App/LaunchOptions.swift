@@ -1,3 +1,4 @@
+import AppKit
 import Datalink
 import Foundation
 import SwiftUI
@@ -155,6 +156,50 @@ extension ContentView {
                 }
                 print(lines.joined(separator: "\n"))
                 fflush(stdout)
+            }
+        }
+        // --navaids [IDENT,…]: print the navaids read (all counts, or these).
+        if let i = options.firstIndex(of: "--navaids") {
+            let started = Date()
+            let navaids = await Task.detached { Navaids.all() }.value
+            print("\(navaids.count) navaids in \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+            var counts: [String: Int] = [:]
+            for navaid in navaids { counts["\(navaid.kind.rawValue) \(navaid.status)", default: 0] += 1 }
+            for (key, count) in counts.sorted(by: { $0.key < $1.key }) { print("  \(count)\t\(key)") }
+            let idents = i + 1 < options.count && !options[i + 1].hasPrefix("--") ? options[i + 1].split(separator: ",").map(String.init) : []
+            for navaid in navaids where idents.contains(navaid.ident) || idents.contains(navaid.airacIdent ?? "-") {
+                print(navaid.ident, navaid.name, navaid.kind.rawValue, navaid.frequency.map { String(format: "%.2f", $0) } ?? "-",
+                      navaid.channel ?? "-", navaid.range.map { "\(Int($0)) NM" } ?? "-", navaid.declination.map { "\($0)°" } ?? "-",
+                      String(format: "%.4f %.4f", navaid.position.latitude, navaid.position.longitude),
+                      "\(navaid.status)", navaid.airacIdent ?? "", navaid.sources.joined(separator: ", "))
+            }
+            fflush(stdout)
+        }
+        // --navaid-symbols FILE: draw every navaid symbol into a PNG sheet.
+        if let i = options.firstIndex(of: "--navaid-symbols"), i + 1 < options.count {
+            let base = Navaid(id: "x", ident: "ABC", name: "", kind: .vor, position: LatLon(latitude: 0, longitude: 0), frequency: 114.85)
+            var variants: [Navaid] = []
+            for kind in [Navaid.Kind.vor, .vorDME, .vortac, .dme, .tacan] {
+                for status in [Navaid.Status.current, .vorWithdrawn(lastSeen: "1910"), .withdrawn(lastSeen: "1910")] {
+                    var navaid = base
+                    navaid.kind = kind
+                    navaid.status = status
+                    variants.append(navaid)
+                }
+            }
+            let images = variants.map { NavaidSymbol.image(for: $0, label: true, selected: false) }
+            let width = 3 * 140.0, height = 5 * 34.0
+            let sheet = NSImage(size: NSSize(width: width, height: height), flipped: true) { _ in
+                NSColor(calibratedWhite: 0.15, alpha: 1).setFill()
+                NSRect(x: 0, y: 0, width: width, height: height).fill()
+                for (k, image) in images.enumerated() {
+                    image.draw(at: NSPoint(x: Double(k % 3) * 140 + 10, y: Double(k / 3) * 34 + 6), from: .zero, operation: .sourceOver, fraction: 1)
+                }
+                return true
+            }
+            if let tiff = sheet.tiffRepresentation, let bitmap = NSBitmapImageRep(data: tiff),
+               let png = bitmap.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: options[i + 1]))
             }
         }
         // --history: print the History section, with what cannot be read.
