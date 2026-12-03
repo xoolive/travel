@@ -258,7 +258,7 @@ struct QualityBadge: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
             .background(color.opacity(0.15), in: RoundedRectangle(cornerRadius: 4))
-            .help("During a replay, the radial shown: far from its neighbours, or the worst of its SNRs and phase lock. Otherwise the share of radials agreeing with their neighbours, and their spread. A rough reading, not a navigation integrity indicator")
+            .help("During a replay, the radial shown: the worst of its SNRs and phase lock. Otherwise the share of radials agreeing with their neighbours, and their spread. A rough reading, not a navigation integrity indicator")
     }
 
     private var color: Color { quality == .good ? .green : quality == .fair ? .yellow : quality == .few || quality == .none ? .secondary : .red }

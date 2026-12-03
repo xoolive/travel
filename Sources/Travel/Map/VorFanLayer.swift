@@ -6,7 +6,7 @@ import MapKit
 /// robust spread as a wedge around it.
 ///
 /// During a replay, only a cone around the radial being decoded at that
-/// time (the session's spread wide, orange for an outlier), moving at each
+/// time (the session's spread wide, coloured by the window's quality), moving at each
 /// step; the receiver (a Strava track, or the user's aircraft) only
 /// stretches it to reach that far.
 struct VorFan: Equatable {

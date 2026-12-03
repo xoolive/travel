@@ -14,8 +14,9 @@ struct VorSession: Identifiable, Sendable {
         var lock: Double?
         var variance: Double?
         var ident: String?
-        /// Far from its neighbours: voracious' own metrics do not flag
-        /// these (the TOU recording: same SNR and lock as the good ones).
+        /// Far from its neighbours: left out of the session's median and
+        /// spread, not of the window's quality (it needs the next windows,
+        /// which a live reception does not have).
         var outlier = false
         var id: Double { time }
 
@@ -24,10 +25,9 @@ struct VorSession: Identifiable, Sendable {
             static func < (a: Quality, b: Quality) -> Bool { a.rawValue < b.rawValue }
         }
 
-        /// This window's reading: poor if far from its neighbours, else the
+        /// This window's reading, from the window alone (real time): the
         /// worst of its SNRs and phase lock against `Voracious.ranges`.
         var quality: Quality {
-            if outlier { return .poor }
             let levels = [(snr30, Voracious.ranges.snr30), (snr9960, Voracious.ranges.snr9960), (lock, Voracious.ranges.lock)]
                 .compactMap { value, range in value.map { $0 >= range.good ? Quality.good : $0 >= range.fair ? .fair : .poor } }
             return levels.min() ?? .fair
