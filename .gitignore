@@ -13,3 +13,6 @@ __pycache__/
 
 # Built from the datalink repository: scripts/build-datalink.sh
 /Vendor/Datalink/
+
+# Working notes, kept out of the repository
+docs/*.md
