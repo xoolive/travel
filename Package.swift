@@ -8,19 +8,34 @@ let package = Package(
         .package(url: "https://github.com/facebook/zstd", from: "1.5.6")
     ],
     targets: [
-        // datalink's decoding (Rust, UniFFI), built by scripts/build-datalink.sh.
-        .binaryTarget(name: "DatalinkFFI", path: "Vendor/Datalink/DatalinkFFI.xcframework"),
+        // The Rust libraries (UniFFI) in one static library, built by
+        // scripts/build-ffi.sh from ffi/: datalink's decoding, voracious'
+        // VOR receiver. One Swift module per binding.
+        .binaryTarget(name: "TravelFFI", path: "Vendor/TravelFFI/TravelFFI.xcframework"),
         .target(
             name: "Datalink",
-            dependencies: ["DatalinkFFI"],
+            dependencies: ["TravelFFI"],
             path: "Vendor/Datalink",
-            exclude: ["DatalinkFFI.xcframework"],
             sources: ["Datalink.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .target(
+            name: "VoraciousFFI",
+            dependencies: ["TravelFFI"],
+            path: "Vendor/VoraciousFFI",
+            sources: ["VoraciousFFI.swift"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            // The SDR drivers (USB) and the Morse monitor (sound output).
+            linkerSettings: [
+                .linkedFramework("IOKit"),
+                .linkedFramework("CoreFoundation"),
+                .linkedFramework("CoreAudio"),
+                .linkedFramework("AudioToolbox"),
+            ]
+        ),
         .executableTarget(
             name: "Travel",
-            dependencies: [.product(name: "libzstd", package: "zstd"), "Datalink"],
+            dependencies: [.product(name: "libzstd", package: "zstd"), "Datalink", "VoraciousFFI"],
             path: "Sources/Travel",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

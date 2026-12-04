@@ -12,7 +12,7 @@ scripts/**/smoothed.json
 __pycache__/
 
 # Built from the datalink repository: scripts/build-datalink.sh
-/Vendor/Datalink/
+/Vendor/
 
 # Working notes, kept out of the repository
 docs/*.md

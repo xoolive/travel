@@ -1,0 +1,29 @@
+# Travel's Rust libraries in one static library: each binding crate (UniFFI)
+# stays in its repository; linked here together they share one Rust runtime
+# and one copy of their common dependencies. Built by scripts/build-ffi.sh.
+[package]
+name = "travel-ffi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+name = "travel_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bindgen.rs"
+
+[dependencies]
+datalink-ffi = { path = "../../datalink/crates/datalink-ffi" }
+voracious-ffi = { path = "../../desperado/crates/voracious-ffi" }
+uniffi = { version = "0.33", features = ["cli"] }
+
+[profile.release]
+lto = true
+codegen-units = 1
+# Not stripped: the bindings are generated from the library's metadata.
+strip = false
+
+[workspace]

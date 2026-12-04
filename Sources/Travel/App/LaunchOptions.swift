@@ -158,6 +158,12 @@ extension ContentView {
                 fflush(stdout)
             }
         }
+        // --vor-receive FILE MHz[,MHz…]: decode VORs from a recording through
+        // the linked voracious receiver, printing the radials.
+        if let i = options.firstIndex(of: "--vor-receive"), i + 2 < options.count {
+            let frequencies = options[i + 2].split(separator: ",").compactMap { Double($0) }
+            await VorReception.printRadials(of: (options[i + 1] as NSString).expandingTildeInPath, frequencies: frequencies)
+        }
         // --navaids [IDENT,…]: print the navaids read (all counts, or these).
         if let i = options.firstIndex(of: "--navaids") {
             let started = Date()
