@@ -31,7 +31,7 @@ extension ContentView {
             .map { URL(fileURLWithPath: (options[$0 + 1] as NSString).expandingTildeInPath) }
         let urls = options.dropFirst()
             .map { URL(fileURLWithPath: $0) }
-            .filter { RecordingLoader.isSupported($0) || FlightPlan.isPlan($0) }
+            .filter { RecordingLoader.isSupported($0) || FlightPlan.isPlan($0) || RadioCapture.isCapture($0) }
             .filter { url in !backfill.contains { $0.path == url.path } }
         if !urls.isEmpty, !Self.launchOptionsApplied {
             state.add(urls)

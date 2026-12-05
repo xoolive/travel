@@ -176,7 +176,7 @@ enum Voracious {
         return Double(text.trimmingCharacters(in: CharacterSet(charactersIn: "<> ")))
     }
 
-    private static func flagOutliers(_ observations: inout [VorSession.Observation]) {
+    static func flagOutliers(_ observations: inout [VorSession.Observation]) {
         let radials = observations.map(\.radial)
         for k in observations.indices {
             let window = radials[max(0, k - neighbours)...min(radials.count - 1, k + neighbours)]

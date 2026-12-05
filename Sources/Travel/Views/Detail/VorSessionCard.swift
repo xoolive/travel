@@ -13,6 +13,8 @@ struct VorSessionCard: View {
     var showsHeader = true
     /// Moves the replay to a time, clicked or dragged on the chart.
     var seek: ((Double) -> Void)?
+    /// Its ident heard (a recording holding the signal): playing, and the toggle.
+    var audio: (playing: Bool, toggle: () -> Void)?
     var close: () -> Void = {}
 
     var body: some View {
@@ -29,7 +31,18 @@ struct VorSessionCard: View {
                         .font(.title3.monospacedDigit())
                         .foregroundStyle(.secondary)
                     Spacer()
-                    QualityBadge(quality: quality)
+                    VStack(alignment: .trailing, spacing: 6) {
+                        if let audio {
+                            Button(action: audio.toggle) {
+                                Image(systemName: audio.playing ? "pause.circle.fill" : "play.circle.fill")
+                                    .font(.title2)
+                                    .symbolRenderingMode(.hierarchical)
+                            }
+                            .buttonStyle(.plain)
+                            .help(audio.playing ? "Stop the ident" : "Hear the Morse ident from the replay's time (1020 Hz, as voracious --audio)")
+                        }
+                        QualityBadge(quality: quality)
+                    }
                 }
             }
             if let time { now(time) }

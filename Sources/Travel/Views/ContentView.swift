@@ -65,7 +65,12 @@ struct ContentView: View {
                             time: state.replayTime,
                             expected: { state.expectedRadial($0, at: $1) },
                             closeSession: { state.vorSessionsOffCard.insert($0) },
-                            seek: state.replayTime == nil ? nil : { state.seek(to: $0) }
+                            seek: state.replayTime == nil ? nil : { state.seek(to: $0) },
+                            audio: { session in
+                                state.canPlay(session)
+                                    ? (state.playingVorSession == session.id, { state.toggleVorAudio(session.id) })
+                                    : nil
+                            }
                         ) {
                             state.selectedNavaid = nil
                             state.selectedVorSession = nil
@@ -79,7 +84,10 @@ struct ContentView: View {
                     HStack {
                         Spacer()
                         VorSessionCard(session: session, time: state.replayTime, expected: { state.expectedRadial(session, at: $0) },
-                                       seek: state.replayTime == nil ? nil : { state.seek(to: $0) }) {
+                                       seek: state.replayTime == nil ? nil : { state.seek(to: $0) },
+                                       audio: state.canPlay(session)
+                                           ? (state.playingVorSession == session.id, { state.toggleVorAudio(session.id) })
+                                           : nil) {
                             state.selectedVorSession = nil
                         }
                         .frame(width: 330)

@@ -13,6 +13,8 @@ struct NavaidCard: View {
     var closeSession: (String) -> Void = { _ in }
     /// Moves the replay, from a session's chart.
     var seek: ((Double) -> Void)?
+    /// A session's ident heard, when its recording holds the signal.
+    var audio: (VorSession) -> (playing: Bool, toggle: () -> Void)? = { _ in nil }
     let close: () -> Void
 
     var body: some View {
@@ -81,7 +83,7 @@ struct NavaidCard: View {
                                 .buttonStyle(.plain)
                                 .help("Take this reception off the card (it stays in Recordings)")
                             }
-                            VorSessionCard(session: session, time: time, expected: { expected(session, $0) }, showsHeader: false, seek: seek)
+                            VorSessionCard(session: session, time: time, expected: { expected(session, $0) }, showsHeader: false, seek: seek, audio: audio(session))
                         }
                     }
                     // Clear of the scroller.

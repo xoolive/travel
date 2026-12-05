@@ -1,4 +1,5 @@
 import Foundation
+import VoraciousFFI
 import Observation
 
 /// A recording file listed in the sidebar.
@@ -491,6 +492,234 @@ final class AppState {
         }
     }
 
+    // MARK: Radio recordings decoded here (voracious, linked in)
+
+    /// Running decoders, by recording path (kept alive while they run).
+    @ObservationIgnored private var decoders: [String: AnyObject] = [:]
+
+    /// Recordings being decoded: their sessions fill as radials come.
+    private(set) var decoding: Set<String> = []
+
+    /// I/Q and audio recordings dropped on the window. VOR band: the VORs
+    /// heard are found, each becomes a session filled as it is decoded.
+    /// Other bands are named, not decoded yet.
+    func decodeCaptures(_ urls: [URL]) {
+        for url in urls where !decoding.contains(url.path) {
+            let capture: RadioCapture
+            switch RadioCapture.open(url) {
+            case let .success(c): capture = c
+            case let .failure(error):
+                endActivity(beginActivity(url.lastPathComponent), error: error.localizedDescription)
+                continue
+            }
+            guard capture.band == .vor else {
+                let activity = beginActivity(url.lastPathComponent)
+                endActivity(activity, error: String(format: "%@: %@ recording at %.3f MHz, not decodable in Travel yet",
+                                                    url.lastPathComponent, capture.band.name, capture.centerMhz))
+                continue
+            }
+            decodeVors(capture)
+        }
+    }
+
+    private func decodeVors(_ capture: RadioCapture) {
+        let url = capture.url
+        let activity = beginActivity("Decoding the VORs of \(url.lastPathComponent)")
+        decoding.insert(url.path)
+        Task {
+            // Which VORs: found in the I/Q's first seconds; an audio file is one.
+            let found: Result<[Double], Error>
+            switch capture.kind {
+            case .audio(let frequency):
+                found = .success([frequency])
+            case .iq:
+                found = await Task.detached(priority: .userInitiated) {
+                    Result { try findVors(path: url.path).map(\.frequencyMhz) }
+                }.value
+            }
+            guard case let .success(frequencies) = found, !frequencies.isEmpty else {
+                decoding.remove(url.path)
+                let reason: String
+                switch found {
+                case let .failure(error): reason = "\(error)"
+                case .success: reason = "no VOR heard (a carrier with its 9960 Hz subcarrier)"
+                }
+                endActivity(activity, error: "\(url.lastPathComponent): \(reason)")
+                return
+            }
+            startSessions(url, frequencies)
+            let stream = VorStream { [weak self = self] radials, errors, ended in
+                self?.receive(radials, errors: errors, from: url, ended: ended, activity: activity)
+            }
+            do {
+                switch capture.kind {
+                case .audio(let frequency):
+                    decoders[url.path] = try WavDecoding.start(path: url.path, frequencyMhz: frequency, listener: stream)
+                case .iq(let settings):
+                    let receiverSettings = ReceiverSettings(
+                        input: url.path, sampleRate: settings.sampleRate, centerMhz: settings.centerMhz,
+                        format: settings.format, windowSeconds: Voracious.window, paced: false
+                    )
+                    decoders[url.path] = try Receiver.start(
+                        settings: receiverSettings,
+                        vors: frequencies.map { VorRequest(frequencyMhz: $0, recording: nil) },
+                        listener: stream
+                    )
+                }
+            } catch {
+                decoding.remove(url.path)
+                endActivity(activity, error: "\(url.lastPathComponent): \(error)")
+            }
+        }
+    }
+
+    private static func sessionID(_ url: URL, _ frequency: Double) -> String {
+        url.path + String(format: "#%.2f", frequency)
+    }
+
+    /// Empty sessions for the VORs about to be decoded, on their likely
+    /// station (frequency, file name, the Mac). The map waits for a Morse
+    /// identifier to confirm one: a frequency alone can name a station
+    /// hundreds of kilometres away (KLO's WAV placed on MUR, 114.85 too).
+    private func startSessions(_ url: URL, _ frequencies: [Double]) {
+        let known = vorSessions.compactMap(\.navaid?.position)
+        for frequency in frequencies {
+            var session = VorSession(id: Self.sessionID(url, frequency), url: url, frequency: frequency, observations: [])
+            Voracious.identify(&session, places: known, near: here)
+            vorSessions.removeAll { $0.id == session.id }
+            vorSessions.append(session)
+        }
+        framedRecordings.remove(url.path)
+    }
+
+    /// Recordings whose station the map was turned to.
+    @ObservationIgnored private var framedRecordings: Set<String> = []
+
+    /// The station's card open, the map on it: once per recording.
+    private func frameDecoded(_ session: VorSession) {
+        guard let navaid = session.navaid, !framedRecordings.contains(session.url.path) else { return }
+        framedRecordings.insert(session.url.path)
+        if !showsNavaids { showsNavaids = true }
+        selectVorSession(session.id)
+        requestedFocus = MapFocus(id: UUID(), center: navaid.position, extent: 60_000, frame: true, closest: 15_000)
+    }
+
+    /// Radials as decoded: appended to their session, outliers flagged
+    /// again, the station confirmed once an identifier is decoded.
+    private func receive(_ radials: [VorObservation], errors: [String], from url: URL, ended: Bool, activity: UUID) {
+        let hadTime = vorSessions.contains { $0.start != nil }
+        var touched = Set<String>()
+        for radial in radials {
+            let id = Self.sessionID(url, radial.frequencyMhz)
+            guard let k = vorSessions.firstIndex(where: { $0.id == id }) else { continue }
+            vorSessions[k].observations.append(VorSession.Observation(radial))
+            touched.insert(id)
+        }
+        for id in touched {
+            guard let k = vorSessions.firstIndex(where: { $0.id == id }) else { continue }
+            var session = vorSessions[k]
+            Voracious.flagOutliers(&session.observations)
+            let idents = session.observations.compactMap(\.ident)
+            let ident = Dictionary(grouping: idents, by: { $0 }).max { $0.value.count < $1.value.count }?.key
+            if ident != session.ident {
+                session.ident = ident
+                if !session.confirmed {
+                    let places = vorSessions.compactMap { $0.confirmed ? $0.navaid?.position : nil }
+                    Voracious.identify(&session, places: places, near: here)
+                }
+            }
+            vorSessions[k] = session
+            if session.confirmed { frameDecoded(session) }
+        }
+        // The clock on the recording from its first radial (not 1970).
+        if !hadTime, dataset == nil, vorSessions.contains(where: { $0.start != nil }) { spanVorSessions() }
+        guard ended, decoders[url.path] != nil || decoding.contains(url.path) else {
+            if !errors.isEmpty { endActivity(beginActivity(url.lastPathComponent), error: errors.joined(separator: "\n")) }
+            return
+        }
+        decoders[url.path] = nil
+        decoding.remove(url.path)
+        let empty = vorSessions.filter { $0.url == url && $0.observations.isEmpty }.map(\.id)
+        vorSessions.removeAll { empty.contains($0.id) }
+        // No identifier decoded: the likely station after all (not confirmed).
+        if let guess = vorSessions.last(where: { $0.url == url && $0.navaid != nil }) { frameDecoded(guess) }
+        endActivity(activity, error: errors.isEmpty ? nil : "\(url.lastPathComponent): " + errors.joined(separator: "\n"))
+        if dataset == nil { spanVorSessions() }
+        placeOnVorSession()
+    }
+
+    // MARK: Hearing a VOR's ident
+
+    /// The session whose Morse ident is being played.
+    private(set) var playingVorSession: String?
+    @ObservationIgnored private var playback: AudioPlayback?
+
+    /// Its recording holds the signal (I/Q or WAV), not only radials.
+    func canPlay(_ session: VorSession) -> Bool {
+        RadioCapture.isCapture(session.url) && session.frequency != nil
+    }
+
+    /// Plays the session's ident from the replay's time (its start when the
+    /// replay is elsewhere), the replay running along at 1×; again: stops.
+    func toggleVorAudio(_ id: String) {
+        if playingVorSession == id {
+            stopVorAudio()
+            isPlaying = false
+            return
+        }
+        stopVorAudio()
+        guard let session = vorSessions.first(where: { $0.id == id }), canPlay(session),
+              let frequency = session.frequency, let start = session.start, let end = session.end else { return }
+        let first = start - Voracious.window
+        let from = replayTime.flatMap { (first...end).contains($0) ? $0 : nil } ?? first
+        playingVorSession = id
+        let path = session.url.path
+        let ended = PlaybackEnd { [weak self = self] in
+            guard let self, self.playingVorSession == id else { return }
+            self.playingVorSession = nil
+            self.playback = nil
+        }
+        Task {
+            let started = await Task.detached(priority: .userInitiated) {
+                Result { try AudioPlayback.start(path: path, frequencyMhz: frequency, fromUnix: from, listener: ended) }
+            }.value
+            guard playingVorSession == id else {
+                if case let .success(p) = started { Task.detached { p.stop() } }
+                return
+            }
+            switch started {
+            case let .success(p):
+                playback = p
+                // The replay along with the sound.
+                if dataset == nil || !(dataset?.isLive ?? false) {
+                    currentTime = min(rangeEnd, max(rangeStart, from))
+                    speed = 1
+                    isPlaying = true
+                }
+            case let .failure(error):
+                playingVorSession = nil
+                endActivity(beginActivity(session.url.lastPathComponent), error: "Sound: \(error)")
+            }
+        }
+    }
+
+    func stopVorAudio() {
+        guard playingVorSession != nil || playback != nil else { return }
+        let p = playback
+        playback = nil
+        playingVorSession = nil
+        if let p { Task.detached { p.stop() } }
+    }
+
+    private func stopDecoding(_ url: URL) {
+        guard let decoder = decoders.removeValue(forKey: url.path) else { return }
+        decoding.remove(url.path)
+        Task.detached {
+            (decoder as? Receiver)?.stop()
+            (decoder as? WavDecoding)?.stop()
+        }
+    }
+
     /// Where the VOR receiver is now: a Strava track when one is loaded,
     /// else the user's aircraft.
     var vorReceiver: LatLon? {
@@ -543,7 +772,10 @@ final class AppState {
     }
 
     func removeVorSession(_ id: String) {
+        let url = vorSessions.first { $0.id == id }?.url
         vorSessions.removeAll { $0.id == id }
+        // Its recording no longer shown: stop decoding it.
+        if let url, !vorSessions.contains(where: { $0.url == url }) { stopDecoding(url) }
         if selectedVorSession == id { selectVorSession(nil) }
         if dataset == nil { spanVorSessions() }
     }
@@ -1175,7 +1407,10 @@ final class AppState {
         // Radials decoded by voracious, not aircraft.
         let vors = dropped.filter(Voracious.isOutput)
         if !vors.isEmpty { addVorSessions(vors) }
-        let urls = dropped.filter { !Voracious.isOutput($0) }
+        // Radio recordings (I/Q, audio): decoded here.
+        let captures = dropped.filter(RadioCapture.isCapture)
+        if !captures.isEmpty { decodeCaptures(captures) }
+        let urls = dropped.filter { !Voracious.isOutput($0) && !RadioCapture.isCapture($0) }
         guard !urls.isEmpty else { return }
         addRecordings(urls)
     }
@@ -1544,11 +1779,13 @@ final class AppState {
         // At the end, it stays there: the slider goes back.
         if !isPlaying, currentTime >= rangeEnd { return }
         isPlaying.toggle()
+        if !isPlaying { stopVorAudio() }
     }
 
     /// Jumps to an instant; in live mode this leaves the present.
     func seek(to time: Double) {
         guard dataset != nil || replaysVorOnly else { return }
+        stopVorAudio()
         if isLive { following = false }
         currentTime = min(rangeEnd, max(rangeStart, time))
     }
