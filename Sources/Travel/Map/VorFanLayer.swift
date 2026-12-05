@@ -43,7 +43,8 @@ struct VorFan: Equatable {
             bearings = session.observations.map { ($0.radial + declination, $0.outlier, false) }
             median = session.radial.map { $0.median + declination }
         }
-        spread = max(session.radial?.spread ?? 0, 0.2)
+        // Between 0.2° and 15°: noise (spread near 90°) would shade half the map.
+        spread = min(max(session.radial?.spread ?? 0, 0.2), 15)
         length = min(max((navaid.range ?? 25) * 1852 / 3, 20_000), 60_000)
         self.receiver = receiver
         if let receiver { length = max(length, Geo.distance(navaid.position, receiver) * 1.3) }

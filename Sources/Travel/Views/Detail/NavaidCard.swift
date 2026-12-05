@@ -15,6 +15,10 @@ struct NavaidCard: View {
     var seek: ((Double) -> Void)?
     /// A session's ident heard, when its recording holds the signal.
     var audio: (VorSession) -> (playing: Bool, toggle: () -> Void)? = { _ in nil }
+    /// The SDRs it can be received with: plugged in, receiving it.
+    var receivers: [(id: UUID, name: String, plugged: Bool, receiving: Bool)] = []
+    var receive: (UUID) -> Void = { _ in }
+    var stopReceiving: (UUID) -> Void = { _ in }
     let close: () -> Void
 
     var body: some View {
@@ -32,6 +36,26 @@ struct NavaidCard: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
+                if navaid.kind.hasVOR, navaid.frequency != nil, !receivers.isEmpty {
+                    Menu {
+                        ForEach(receivers, id: \.id) { receiver in
+                            if receiver.receiving {
+                                Button("Stop receiving on \(receiver.name)") { stopReceiving(receiver.id) }
+                            } else {
+                                Button(receiver.plugged ? receiver.name : "\(receiver.name) (unplugged)") { receive(receiver.id) }
+                                    .disabled(!receiver.plugged)
+                            }
+                        }
+                    } label: {
+                        Image(systemName: receivers.contains(where: \.receiving)
+                              ? "antenna.radiowaves.left.and.right.circle.fill" : "antenna.radiowaves.left.and.right")
+                            .foregroundStyle(receivers.contains(where: \.receiving) ? Color.accentColor : Color.secondary)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Receive this VOR with an SDR")
+                }
                 Button(action: close) {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
                 }

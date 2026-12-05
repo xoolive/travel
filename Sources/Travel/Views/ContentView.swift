@@ -70,7 +70,13 @@ struct ContentView: View {
                                 state.canPlay(session)
                                     ? (state.playingVorSession == session.id, { state.toggleVorAudio(session.id) })
                                     : nil
-                            }
+                            },
+                            receivers: state.sdrSources.map { entry in
+                                (entry.source.id, entry.source.name, entry.plugged,
+                                 navaid.frequency.map { state.isReceiving($0, on: entry.source.id) } ?? false)
+                            },
+                            receive: { state.receiveVor(navaid, on: $0) },
+                            stopReceiving: { id in navaid.frequency.map { state.stopReceiving($0, on: id) } }
                         ) {
                             state.selectedNavaid = nil
                             state.selectedVorSession = nil

@@ -109,10 +109,19 @@ final class VorStream: ReceiverListener, @unchecked Sendable {
     private var errors: [String] = []
     private var scheduled = false
     private let deliver: @MainActor ([VorObservation], [String], Bool) -> Void
+    /// Spectrum lines (a waterfall shown), on the main actor as they come.
+    private let spectrum: (@MainActor (Double, UInt32, [Float]) -> Void)?
 
     /// `deliver(radials, errors, ended)` runs on the main actor.
-    init(deliver: @escaping @MainActor ([VorObservation], [String], Bool) -> Void) {
+    init(deliver: @escaping @MainActor ([VorObservation], [String], Bool) -> Void,
+         spectrum: (@MainActor (Double, UInt32, [Float]) -> Void)? = nil) {
         self.deliver = deliver
+        self.spectrum = spectrum
+    }
+
+    func onSpectrum(centerMhz: Double, sampleRate: UInt32, powerDb: [Float]) {
+        guard let spectrum else { return }
+        DispatchQueue.main.async { MainActor.assumeIsolated { spectrum(centerMhz, sampleRate, powerDb) } }
     }
 
     private func schedule(ended: Bool = false) {
@@ -173,6 +182,7 @@ final class PlaybackEnd: ReceiverListener, @unchecked Sendable {
     func onSampleRate(sampleRate: UInt32) {}
     func onFiles(paths: [String]) {}
     func onError(message: String) {}
+    func onSpectrum(centerMhz: Double, sampleRate: UInt32, powerDb: [Float]) {}
 
     func onStopped() {
         DispatchQueue.main.async { [ended] in MainActor.assumeIsolated { ended() } }

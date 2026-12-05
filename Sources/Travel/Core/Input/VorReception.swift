@@ -60,6 +60,7 @@ enum VorReception {
         func onSampleRate(sampleRate: UInt32) {}
         func onFiles(paths: [String]) { paths.forEach { print("wrote \($0)") } }
         func onError(message: String) { print("voracious error: \(message)") }
+        func onSpectrum(centerMhz: Double, sampleRate: UInt32, powerDb: [Float]) {}
 
         func onStopped() {
             lock.withLock {

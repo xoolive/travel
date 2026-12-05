@@ -374,6 +374,7 @@ final class AppState {
     @ObservationIgnored private let locator = Locator()
     /// Where the Mac is, when Location Services told: a blue dot on the map.
     private(set) var here: LatLon?
+    var myPosition: LatLon? { here }
 
     /// What a live source's radius is measured from: the user's aircraft,
     /// else the selected one, else the Mac.
@@ -437,7 +438,7 @@ final class AppState {
     // MARK: VOR reception (voracious)
 
     /// Sessions decoded by voracious, dropped on the window.
-    private(set) var vorSessions: [VorSession] = []
+    var vorSessions: [VorSession] = []
     /// The session whose card is open.
     var selectedVorSession: String?
     var selectedVorSessionItem: VorSession? { selectedVorSession.flatMap { id in vorSessions.first { $0.id == id } } }
@@ -495,10 +496,15 @@ final class AppState {
     // MARK: Radio recordings decoded here (voracious, linked in)
 
     /// Running decoders, by recording path (kept alive while they run).
-    @ObservationIgnored private var decoders: [String: AnyObject] = [:]
+    @ObservationIgnored var decoders: [String: AnyObject] = [:]
 
     /// Recordings being decoded: their sessions fill as radials come.
-    private(set) var decoding: Set<String> = []
+    var decoding: Set<String> = []
+
+    /// VOR receptions running on SDRs, by live source.
+    var vorReceptions: [UUID: SdrVorReception] = [:]
+    /// Their waterfalls, while a panel shows one.
+    @ObservationIgnored var waterfalls: [UUID: Waterfall] = [:]
 
     /// I/Q and audio recordings dropped on the window. VOR band: the VORs
     /// heard are found, each becomes a session filled as it is decoded.
@@ -573,7 +579,7 @@ final class AppState {
         }
     }
 
-    private static func sessionID(_ url: URL, _ frequency: Double) -> String {
+    static func sessionID(_ url: URL, _ frequency: Double) -> String {
         url.path + String(format: "#%.2f", frequency)
     }
 
@@ -596,7 +602,7 @@ final class AppState {
     @ObservationIgnored private var framedRecordings: Set<String> = []
 
     /// The station's card open, the map on it: once per recording.
-    private func frameDecoded(_ session: VorSession) {
+    func frameDecoded(_ session: VorSession) {
         guard let navaid = session.navaid, !framedRecordings.contains(session.url.path) else { return }
         framedRecordings.insert(session.url.path)
         if !showsNavaids { showsNavaids = true }
@@ -606,7 +612,7 @@ final class AppState {
 
     /// Radials as decoded: appended to their session, outliers flagged
     /// again, the station confirmed once an identifier is decoded.
-    private func receive(_ radials: [VorObservation], errors: [String], from url: URL, ended: Bool, activity: UUID) {
+    func receive(_ radials: [VorObservation], errors: [String], from url: URL, ended: Bool, activity: UUID) {
         let hadTime = vorSessions.contains { $0.start != nil }
         var touched = Set<String>()
         for radial in radials {
@@ -632,13 +638,15 @@ final class AppState {
             if session.confirmed { frameDecoded(session) }
         }
         // The clock on the recording from its first radial (not 1970).
-        if !hadTime, dataset == nil, vorSessions.contains(where: { $0.start != nil }) { spanVorSessions() }
+        if !hadTime, dataset == nil, vorReceptions.isEmpty, vorSessions.contains(where: { $0.start != nil }) { spanVorSessions() }
         guard ended, decoders[url.path] != nil || decoding.contains(url.path) else {
             if !errors.isEmpty { endActivity(beginActivity(url.lastPathComponent), error: errors.joined(separator: "\n")) }
             return
         }
         decoders[url.path] = nil
         decoding.remove(url.path)
+        // A reception on an SDR that stopped (stopped, unplugged).
+        for (id, reception) in vorReceptions where reception.url == url { vorReceptions[id] = nil }
         let empty = vorSessions.filter { $0.url == url && $0.observations.isEmpty }.map(\.id)
         vorSessions.removeAll { empty.contains($0.id) }
         // No identifier decoded: the likely station after all (not confirmed).
@@ -782,11 +790,15 @@ final class AppState {
 
     /// Replaying voracious sessions alone, no recording shown: the clock
     /// spans them, from the start of the first window.
-    var replaysVorOnly: Bool { dataset == nil && vorSessions.contains { $0.start != nil } }
+    var replaysVorOnly: Bool { dataset == nil && vorReceptions.isEmpty && vorSessions.contains { $0.start != nil } }
 
     /// The replay's time, for what follows it (VOR cones, cards); nil when
     /// nothing is replayed.
-    var replayTime: Double? { dataset != nil || replaysVorOnly ? currentTime : nil }
+    var replayTime: Double? {
+        // Receiving live: now (the views refresh with each radial).
+        if dataset == nil, !vorReceptions.isEmpty { return Date().timeIntervalSince1970 }
+        return dataset != nil || replaysVorOnly ? currentTime : nil
+    }
 
     /// The clock over the sessions, at their start, paused, in real time.
     private func spanVorSessions() {

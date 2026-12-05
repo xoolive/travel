@@ -584,6 +584,7 @@ dependencies = [
  "rs-hackrf",
  "rs-rtl",
  "rs-spy",
+ "rustfft",
  "serde",
  "tokio",
  "tracing",
@@ -2051,6 +2052,7 @@ name = "voracious-ffi"
 version = "0.5.2"
 dependencies = [
  "desperado",
+ "rs-rtl",
  "serde_json",
  "thiserror",
  "uniffi",

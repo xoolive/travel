@@ -158,6 +158,23 @@ extension ContentView {
                 fflush(stdout)
             }
         }
+        // --vor-live IDENT: receive that VOR (the one nearest the Mac) on the
+        // first SDR plugged in, as its card's antenna menu does.
+        if let i = options.firstIndex(of: "--vor-live"), i + 1 < options.count {
+            let ident = options[i + 1].uppercased()
+            let navaids = await Task.detached { Navaids.all() }.value
+            let here = state.myPosition
+            let candidates = navaids.filter { $0.ident == ident && $0.kind.hasVOR }
+            let navaid = candidates.min { a, b in
+                guard let here else { return false }
+                return Geo.distance(a.position, here) < Geo.distance(b.position, here)
+            }
+            if let navaid, let sdr = state.sdrSources.first(where: \.plugged) {
+                state.receiveVor(navaid, on: sdr.source.id)
+            } else {
+                print("--vor-live: no VOR \(ident) or no SDR plugged in")
+            }
+        }
         // --vor-receive FILE MHz[,MHz…]: decode VORs from a recording through
         // the linked voracious receiver, printing the radials.
         if let i = options.firstIndex(of: "--vor-receive"), i + 2 < options.count {

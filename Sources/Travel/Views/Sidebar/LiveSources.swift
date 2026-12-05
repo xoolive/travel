@@ -5,6 +5,7 @@ struct LiveRow: View {
     @Bindable var state: AppState
     let source: LiveSource
     let onEdit: () -> Void
+    @State private var showsPanel = false
 
     var body: some View {
         let running = state.isRunning(source)
@@ -29,6 +30,20 @@ struct LiveRow: View {
                     .truncationMode(.middle)
             }
             Spacer(minLength: 4)
+            if source.isDevice, state.vorReceptions[source.id] != nil {
+                Button {
+                    showsPanel.toggle()
+                } label: {
+                    Image(systemName: "slider.horizontal.3")
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.borderless)
+                .help("Gain, sample rate, VORs and recording")
+                .padding(.trailing, SidebarHeader<EmptyView>.trailingInset)
+                .popover(isPresented: $showsPanel, arrowEdge: .trailing) {
+                    SdrPanel(state: state, sourceID: source.id)
+                }
+            }
             if !source.isDevice {
                 Button {
                     state.toggle(source)
@@ -63,6 +78,7 @@ struct LiveRow: View {
     private var color: Color {
         if source.isDevice {
             guard let receiver = state.receiver(for: source) else { return .gray }
+            if state.vorReceptions[source.id] != nil { return .green }
             return receiver.owner == nil ? .blue : .orange
         }
         switch state.status(of: source) {
@@ -76,8 +92,12 @@ struct LiveRow: View {
     private var caption: String {
         if source.isDevice {
             guard let receiver = state.receiver(for: source) else { return "Unplugged" }
+            if let reception = state.vorReceptions[source.id] {
+                let vors = reception.vors.map { String(format: "%.2f", $0) }.joined(separator: ", ")
+                return String(format: "VOR %@ · %.3g MS/s", vors.isEmpty ? "starting" : vors, Double(reception.sampleRate) / 1e6)
+            }
             if let owner = receiver.owner { return "In use by \(owner)" }
-            return "Port \(receiver.portPath) · no decoder yet"
+            return "Port \(receiver.portPath) · a VOR's card receives with it"
         }
         switch state.status(of: source) {
         case .off: return source.address
