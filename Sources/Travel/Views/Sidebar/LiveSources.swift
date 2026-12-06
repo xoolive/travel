@@ -168,7 +168,7 @@ struct LiveRow: View {
     private var color: Color {
         if source.isDevice {
             guard let receiver = state.receiver(for: source) else { return .gray }
-            if state.vorReceptions[source.id] != nil { return .green }
+            if let reception = state.vorReceptions[source.id] { return reception.failure == nil ? .green : .red }
             if state.datalinkReceptions[source.id] != nil {
                 if case .failed = state.status(of: source) { return .red }
                 return .green
@@ -191,6 +191,7 @@ struct LiveRow: View {
                 return reception.caption
             }
             if let reception = state.vorReceptions[source.id] {
+                if let failure = reception.failure { return failure }
                 let vors = reception.vors.map { String(format: "%.2f", $0) }.joined(separator: ", ")
                 return String(format: "VOR %@ · %.3g MS/s", vors.isEmpty ? "starting" : vors, Double(reception.sampleRate) / 1e6)
             }

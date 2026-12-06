@@ -508,6 +508,8 @@ final class AppState {
 
     /// VOR receptions running on SDRs, by live source.
     var vorReceptions: [UUID: SdrVorReception] = [:]
+    /// Delays before reopening a VOR receiver's lost device, per receiver.
+    @ObservationIgnored var vorRetries: [UUID: Backoff] = [:]
     /// The table under the map, and its tab.
     var showsTable = false
     var tableTab: TableTab = .aircraft
@@ -657,9 +659,13 @@ final class AppState {
             return
         }
         decoders[url.path] = nil
+        // A reception on an SDR that ended by itself (unplugged, claimed):
+        // its device opened again later, its sessions going on.
+        if let id = vorReceptions.first(where: { $0.value.url == url })?.key {
+            retryVor(id, errors.last ?? "the receiver stopped", activity: activity)
+            return
+        }
         decoding.remove(url.path)
-        // A reception on an SDR that stopped (stopped, unplugged).
-        for (id, reception) in vorReceptions where reception.url == url { vorReceptions[id] = nil }
         let empty = vorSessions.filter { $0.url == url && $0.observations.isEmpty }.map(\.id)
         vorSessions.removeAll { empty.contains($0.id) }
         // No identifier decoded: the likely station after all (not confirmed).

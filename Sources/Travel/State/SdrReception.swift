@@ -59,6 +59,8 @@ struct SdrVorReception: Equatable {
     var gain: SdrGain = .auto
     var vors: [Double] = []
     var recording = SdrRecording()
+    /// The device lost, and when it is opened again.
+    var failure: String?
     /// Its sessions' key (`/sdr/<source>`): sessions and decoder.
     let url: URL
 
@@ -484,8 +486,73 @@ extension AppState {
         Task.detached { try? receiver.removeVor(frequencyMhz: frequency) }
     }
 
+    /// The device lost: opened again after 1 s, 2 s, 4 s… up to 30 s, as
+    /// jet1090 and Radio do, with its VORs, gain and recording, until it
+    /// works or the reception is stopped.
+    func retryVor(_ sourceID: UUID, _ message: String, activity: UUID) {
+        guard vorReceptions[sourceID] != nil else { return }
+        var backoff = vorRetries[sourceID] ?? Backoff()
+        let delay = backoff.next()
+        vorRetries[sourceID] = backoff
+        vorReceptions[sourceID]?.failure = "\(message) · trying again in \(Int(delay)) s"
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(delay))
+            guard let self, let reception = self.vorReceptions[sourceID],
+                  self.decoders[reception.url.path] == nil else { return }
+            self.reopenVor(sourceID, activity: activity)
+        }
+    }
+
+    private func reopenVor(_ sourceID: UUID, activity: UUID) {
+        guard let reception = vorReceptions[sourceID] else { return }
+        let url = reception.url
+        let stream = VorStream(
+            deliver: { [weak self = self] radials, errors, ended in
+                self?.receive(radials, errors: errors, from: url, ended: ended, activity: activity)
+            },
+            spectrum: { [weak self = self] center, rate, power in
+                self?.waterfalls[sourceID]?.append(centerMhz: center, sampleRate: rate, powerDb: power)
+            }
+        )
+        let settings = ReceiverSettings(
+            input: reception.uri, sampleRate: reception.sampleRate, centerMhz: reception.centerMhz,
+            format: nil, windowSeconds: Voracious.window, paced: false
+        )
+        let requests = reception.vors.map { VorRequest(frequencyMhz: $0, recording: reception.recording.ffi) }
+        let gain = reception.gain
+        let spectrum = waterfalls[sourceID] != nil
+        Task {
+            let started = await Task.detached { () -> Result<Receiver, Error> in
+                Result {
+                    let receiver = try Receiver.start(settings: settings, vors: requests, listener: stream)
+                    if gain != .auto { try? receiver.setGain(gain: gain.setting) }
+                    if spectrum { try? receiver.startSpectrum(size: 1024, linesPerSecond: 10) }
+                    return receiver
+                }
+            }.value
+            switch started {
+            case let .success(receiver):
+                guard vorReceptions[sourceID] != nil else {
+                    Task.detached { receiver.stop() }
+                    return
+                }
+                decoders[url.path] = receiver
+                vorReceptions[sourceID]?.failure = nil
+                // Working a while: the next failure retried after 1 s again.
+                Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(Backoff.settle))
+                    guard let self, self.decoders[url.path] === receiver else { return }
+                    self.vorRetries[sourceID] = nil
+                }
+            case let .failure(error):
+                retryVor(sourceID, "\(error)", activity: activity)
+            }
+        }
+    }
+
     /// Stops the device; its sessions stay in Recordings.
     func stopReception(_ sourceID: UUID) {
+        vorRetries[sourceID] = nil
         guard let reception = vorReceptions.removeValue(forKey: sourceID) else { return }
         let receiver = decoders.removeValue(forKey: reception.url.path) as? Receiver
         decoding.remove(reception.url.path)
