@@ -250,16 +250,13 @@ extension AppState {
         }
     }
 
-    /// Back to how it was first plugged in: default name and settings,
-    /// whatever it was doing stopped.
+    /// Back to how it was first plugged in: default settings, whatever it
+    /// was doing stopped.
     func resetReceiver(_ sourceID: UUID) {
         guard var source = liveSources.first(where: { $0.id == sourceID }) else { return }
         stopReception(sourceID)
         stop(source)
         source.sdr = nil
-        if let device = receiver(for: source) {
-            source.name = defaultReceiverName(device, excluding: sourceID)
-        }
         save(source)
     }
 

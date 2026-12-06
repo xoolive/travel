@@ -120,7 +120,7 @@ struct LiveRow: View {
                 Button("Datalink Settings…") { showsPanel = true }
                     .disabled(state.vorReceptions[source.id] != nil)
                 Button("Reset") { state.resetReceiver(source.id) }
-                    .help("Default name and settings; what it receives is stopped")
+                    .help("Default settings (gain, region, channels); what it receives is stopped")
             } else {
                 Button("Edit…", action: onEdit)
                 Button("Remove") { state.remove(source) }

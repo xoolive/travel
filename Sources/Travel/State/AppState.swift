@@ -1668,28 +1668,33 @@ final class AppState {
                 claimed.insert(match.locationID)
             }
         }
-        var added = false
+        var changed = false
         for receiver in receivers where !claimed.contains(receiver.locationID) {
-            let name = defaultReceiverName(receiver, excluding: nil)
-            liveSources.append(LiveSource(name: name, address: "", channels: "", device: LiveSource.Device(receiver)))
-            added = true
+            liveSources.append(LiveSource(name: "", address: "", channels: "", device: LiveSource.Device(receiver)))
+            changed = true
         }
-        if added { persistLiveSources() }
+        // Receivers are named, not renamed: their model, and the end of
+        // their serial number when another one of the model is known.
+        for i in liveSources.indices {
+            guard let device = liveSources[i].device else { continue }
+            let name = receiverName(device)
+            if liveSources[i].name != name {
+                liveSources[i].name = name
+                changed = true
+            }
+        }
+        if changed { persistLiveSources() }
     }
 
-    /// Its model's name; another one of the model is told apart by its
-    /// serial number's end.
-    func defaultReceiverName(_ receiver: UsbDevice, excluding id: UUID?) -> String {
-        let model = receiver.sdr?.name ?? receiver.product
-        let names = Set(liveSources.filter { $0.id != id }.map(\.name))
-        let serial = receiver.serial.map { String($0.suffix(4)) } ?? ""
-        var name = names.contains(model) && !serial.isEmpty ? "\(model) ·\(serial)" : model
-        var n = 2
-        while names.contains(name) {
-            name = "\(model) \(n)"
-            n += 1
+    private func receiverName(_ device: LiveSource.Device) -> String {
+        let same = liveSources.compactMap(\.device).filter { $0.model == device.model }
+        guard same.count > 1 else { return device.model }
+        if let serial = device.serial, !serial.isEmpty,
+           same.filter({ $0.serial == serial }).count == 1 {
+            return "\(device.model) ·\(serial.suffix(4))"
         }
-        return name
+        // No serial, or a shared one: by the order they were first seen.
+        return "\(device.model) \((same.firstIndex(of: device) ?? 0) + 1)"
     }
 
     /// The datalink feed receiving on a receiver, if any.
