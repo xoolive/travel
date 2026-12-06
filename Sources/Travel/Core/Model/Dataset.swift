@@ -36,6 +36,8 @@ final class Dataset {
     static let valueTimeout = 300.0
     /// How long an aircraft located only by datalink reports stays shown.
     static let reportTimeout = 1800.0
+    /// How long an aircraft stays listed after its last datalink message, s.
+    static let datalinkTimeout = 900.0
 
     let id = UUID()
     let name: String
@@ -743,10 +745,15 @@ final class Dataset {
     private func received(_ item: Series, at t: Double) -> Entity? {
         // Datalink position reports, such as ADS-C, come every 10 to 30 minutes.
         let timeout = item.positions.isEmpty && !item.reported.isEmpty ? Self.reportTimeout : item.kind.timeout
-        guard let first = item.activity.first, first <= t else { return nil }
         let heard = Self.upperBound(item.activity.count) { item.activity[$0] <= t }
-        guard heard > 0 else { return nil }
-        let recentlyHeard = t - item.activity[heard - 1] <= timeout
+        // Datalink messages count too, for longer (they come minutes apart):
+        // an aircraft only heard on VHF or VDL2 is listed, unplaced.
+        let messages = Self.upperBound(item.datalink.count) { item.datalink[$0].t <= t }
+        guard heard > 0 || messages > 0 else { return nil }
+        let first = min(heard > 0 ? item.activity[0] : .infinity, messages > 0 ? item.datalink[0].t : .infinity)
+        let lastHeard = heard > 0 ? item.activity[heard - 1] : -.infinity
+        let lastMessage = messages > 0 ? item.datalink[messages - 1].t : -.infinity
+        let recentlyHeard = t - lastHeard <= timeout || t - lastMessage <= Self.datalinkTimeout
 
         // A target that is silent now but whose position is known again later
         // stays on the map, moved along the bridge between both positions.
@@ -784,7 +791,6 @@ final class Dataset {
             values[Channel.track.rawValue] = derivedTrack
         }
 
-        let messages = Self.upperBound(item.datalink.count) { item.datalink[$0].t <= t }
         return Entity(
             id: item.id,
             kind: item.kind,
@@ -793,9 +799,9 @@ final class Dataset {
             latitude: latitude,
             longitude: longitude,
             values: values,
-            count: heard,
+            count: max(heard, messages),
             firstSeen: first,
-            lastSeen: item.activity[heard - 1],
+            lastSeen: max(lastHeard, lastMessage),
             relayed: item.relayedCount > 0,
             relayedOnly: item.relayedCount > 0 && item.positions.isEmpty,
             datalinkCount: messages,

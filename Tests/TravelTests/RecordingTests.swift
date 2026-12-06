@@ -126,3 +126,21 @@ func temporaryFile(_ name: String, _ text: String) throws -> URL {
         #expect(series.positions.map(\.t) == [100])
     }
 }
+
+@Suite struct DatalinkListingTests {
+    /// A VDL2 frame received here, without position: its aircraft is listed
+    /// (unplaced) for minutes, as messages come minutes apart.
+    @Test @MainActor func aircraftHeardOnlyOnDatalinkIsListed() {
+        let line = #"{"avlc":{"dst":{"addr_type":"ground_station","icao24":"2610a5"},"fcs_ok":true,"lcf":"I","nr":1,"ns":1,"poll":false,"role":"Command","src":{"addr_type":"aircraft","icao24":"484b2a"}},"bearer":"vdl2","direction":"downlink","frame":"94","icao24":"484b2a","metadata":[{"channel_hz":136775000,"source_class":"iq","source_id":"sdr"}],"station":"2610a5","timestamp":1796552381.369395,"x25":{"packet_type":"Unknown(0x0b)"}}"#
+        let builder = Builder()
+        var bytes = Array(line.utf8)
+        bytes.withUnsafeBytes { builder.ingest(line: $0) }
+        let dataset = Dataset(name: "Live", isLive: true, database: nil)
+        dataset.merge(builder.take())
+        let t = 1796552381.369395
+        let later = dataset.entities(at: t + 300).first { $0.id == "484b2a" }
+        #expect(later?.datalinkCount == 1)
+        #expect(later?.latitude == nil)
+        #expect(dataset.entities(at: t + 1000).allSatisfy { $0.id != "484b2a" })
+    }
+}
