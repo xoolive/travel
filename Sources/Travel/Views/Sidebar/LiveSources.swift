@@ -44,6 +44,17 @@ struct LiveRow: View {
                     SdrPanel(state: state, sourceID: source.id)
                 }
             }
+            if source.isDevice, let task = state.vorReceptions[source.id] {
+                Button {
+                    state.stopReception(source.id)
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.borderless)
+                .help("Stop receiving \(task.vors.isEmpty ? "VORs" : task.vors.map { String(format: "%.2f", $0) }.joined(separator: ", "))")
+                .padding(.trailing, SidebarHeader<EmptyView>.trailingInset)
+            }
             if !source.isDevice {
                 Button {
                     state.toggle(source)
@@ -62,8 +73,20 @@ struct LiveRow: View {
             if !source.isDevice {
                 Button(running ? "Stop" : "Start") { state.toggle(source) }
             }
-            Button("Edit…", action: onEdit)
-            Button("Remove") { state.remove(source) }
+            if source.isDevice {
+                if state.vorReceptions[source.id] != nil {
+                    Button("Stop Receiving") { state.stopReception(source.id) }
+                } else if let owner = state.receiver(for: source)?.ownerProcess,
+                          owner.pid != ProcessInfo.processInfo.processIdentifier,
+                          let app = NSRunningApplication(processIdentifier: owner.pid) {
+                    // Asked to quit, as from its menu: it can save and refuse.
+                    Button("Quit \(app.localizedName ?? owner.name)") { app.terminate() }
+                }
+            }
+            Button(source.isDevice ? "Rename…" : "Edit…", action: onEdit)
+            if !source.isDevice {
+                Button("Remove") { state.remove(source) }
+            }
             Divider()
             Button("Clear Live Data") { state.clearLive() }
         }
@@ -72,7 +95,10 @@ struct LiveRow: View {
     private var help: String {
         if source.service == .airframes { return "Airframes.io websocket, decoded by datalink · token in the keychain" }
         guard let device = source.device else { return "Redis \(source.address) · \(source.channels)" }
-        return [device.model, device.serial.map { "serial \($0)" }].compactMap { $0 }.joined(separator: " · ")
+        let plugged = state.receiver(for: source)
+        return [device.model, device.serial.map { "serial \($0)" }, plugged.map { "port \($0.portPath)" },
+                plugged?.ownerProcess.map { "held by \($0.name) (pid \($0.pid))" }]
+            .compactMap { $0 }.joined(separator: " · ")
     }
 
     private var color: Color {
@@ -96,8 +122,11 @@ struct LiveRow: View {
                 let vors = reception.vors.map { String(format: "%.2f", $0) }.joined(separator: ", ")
                 return String(format: "VOR %@ · %.3g MS/s", vors.isEmpty ? "starting" : vors, Double(reception.sampleRate) / 1e6)
             }
+            if let owner = receiver.ownerProcess {
+                return owner.pid == ProcessInfo.processInfo.processIdentifier ? "Opening…" : "In use by \(owner.name)"
+            }
             if let owner = receiver.owner { return "In use by \(owner)" }
-            return "Port \(receiver.portPath) · a VOR's card receives with it"
+            return "Free · a VOR's card receives with it"
         }
         switch state.status(of: source) {
         case .off: return source.address
@@ -115,6 +144,9 @@ struct LiveSourceEditor: View {
         case airframes = "Airframes.io"
 
         var id: String { rawValue }
+
+        /// What can be added: receivers are listed as they are plugged in.
+        static let addable: [Mode] = [.redis, .airframes]
     }
 
     @Bindable var state: AppState
@@ -122,7 +154,6 @@ struct LiveSourceEditor: View {
     let isNew: Bool
     let onSave: (LiveSource) -> Void
     @State private var mode: Mode
-    @State private var picked: Int?
     /// Typed in, never read back: the saved one stays in the keychain.
     @State private var token = ""
     @State private var hasToken = Keychain.read(AirframesFeed.tokenAccount)?.isEmpty == false
@@ -136,17 +167,16 @@ struct LiveSourceEditor: View {
         _source = State(initialValue: source)
         self.isNew = isNew
         self.onSave = onSave
-        _mode = State(initialValue: source.service == .airframes ? .airframes : source.isDevice || isNew ? .receiver : .redis)
-        _picked = State(initialValue: source.device?.match(in: state.usb.receivers)?.locationID)
+        _mode = State(initialValue: source.service == .airframes ? .airframes : source.isDevice ? .receiver : .redis)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(isNew ? "New Live Source" : "Edit Live Source")
+            Text(isNew ? "New Live Source" : source.isDevice ? "Rename Receiver" : "Edit Live Source")
                 .font(.headline)
             if isNew {
                 Picker("Kind", selection: $mode) {
-                    ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                    ForEach(Mode.addable) { Text($0.rawValue).tag($0) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -154,11 +184,10 @@ struct LiveSourceEditor: View {
 
             switch mode {
             case .receiver:
-                DeviceTree(state: state, editing: source.id, picked: $picked)
                 Form {
-                    TextField("Name", text: $source.name, prompt: Text(pickedDevice?.sdr?.name ?? "Receiver"))
+                    TextField("Name", text: $source.name, prompt: Text(source.device?.model ?? "Receiver"))
                 }
-                Text("Receivers are listed as they are plugged in. Connecting one to a decoder (jet1090, ship162) comes next.")
+                Text("Receivers are listed while they are plugged in, and recognised again by their serial number.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             case .airframes:
@@ -197,16 +226,12 @@ struct LiveSourceEditor: View {
             }
         }
         .padding(20)
-        .frame(width: mode == .receiver ? 560 : 400)
-    }
-
-    private var pickedDevice: UsbDevice? {
-        state.usb.receivers.first { $0.locationID == picked }
+        .frame(width: 400)
     }
 
     private var canSave: Bool {
         switch mode {
-        case .receiver: pickedDevice != nil
+        case .receiver: true
         case .redis: !source.address.trimmingCharacters(in: .whitespaces).isEmpty
         case .airframes: true
         }
@@ -217,11 +242,7 @@ struct LiveSourceEditor: View {
         saved.name = saved.name.trimmingCharacters(in: .whitespaces)
         switch mode {
         case .receiver:
-            guard let device = pickedDevice else { return }
-            saved.device = LiveSource.Device(device)
-            if saved.name.isEmpty {
-                saved.name = device.sdr?.name ?? device.product
-            }
+            if saved.name.isEmpty { saved.name = saved.device?.model ?? "Receiver" }
         case .redis:
             saved.device = nil
             saved.service = nil

@@ -15,7 +15,7 @@ struct NavaidCard: View {
     var seek: ((Double) -> Void)?
     /// A session's ident heard, when its recording holds the signal.
     var audio: (VorSession) -> (playing: Bool, toggle: () -> Void)? = { _ in nil }
-    /// The SDRs it can be received with: plugged in, receiving it.
+    /// The plugged SDRs: free (or Travel's), receiving it.
     var receivers: [(id: UUID, name: String, plugged: Bool, receiving: Bool)] = []
     var receive: (UUID) -> Void = { _ in }
     var stopReceiving: (UUID) -> Void = { _ in }
@@ -42,7 +42,7 @@ struct NavaidCard: View {
                             if receiver.receiving {
                                 Button("Stop receiving on \(receiver.name)") { stopReceiving(receiver.id) }
                             } else {
-                                Button(receiver.plugged ? receiver.name : "\(receiver.name) (unplugged)") { receive(receiver.id) }
+                                Button(receiver.plugged ? receiver.name : "\(receiver.name) (in use)") { receive(receiver.id) }
                                     .disabled(!receiver.plugged)
                             }
                         }

@@ -70,12 +70,12 @@ struct SourceList: View {
                 }
             
                 if liveExpanded {
-                ForEach(state.liveSources) { source in
+                ForEach(state.shownLiveSources) { source in
                     LiveRow(state: state, source: source) { draft = source }
                         .tag(AppState.tag(source))
                 }
                 .onMove { state.moveLiveSources(from: $0, to: $1) }
-                if state.liveSources.isEmpty {
+                if state.shownLiveSources.isEmpty {
                     Text("No live source")
                         .font(.callout)
                         .foregroundStyle(.secondary)

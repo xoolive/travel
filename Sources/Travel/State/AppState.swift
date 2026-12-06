@@ -326,6 +326,8 @@ final class AppState {
         } else {
             liveSources = LiveSource.defaults
         }
+        usb.onChange = { [weak self] in self?.adoptPluggedReceivers() }
+        adoptPluggedReceivers()
         reloadOwnFlights()
         startUpcomingPlans()
         if showsNavaids { loadNavaids() }
@@ -1603,10 +1605,53 @@ final class AppState {
         if persist { persistLiveSources() }
     }
 
-    /// Reorders the sources, dragged in the sidebar; the order is kept.
+    /// The sources the sidebar lists: receivers only while plugged in.
+    var shownLiveSources: [LiveSource] {
+        liveSources.filter { !$0.isDevice || receiver(for: $0) != nil }
+    }
+
+    /// Reorders the sources, dragged in the sidebar (offsets among the
+    /// shown ones); the order is kept, unplugged receivers after.
     func moveLiveSources(from offsets: IndexSet, to destination: Int) {
-        liveSources.move(fromOffsets: offsets, toOffset: destination)
+        var shown = shownLiveSources
+        shown.move(fromOffsets: offsets, toOffset: destination)
+        let ids = Set(shown.map(\.id))
+        liveSources = shown + liveSources.filter { !ids.contains($0.id) }
         persistLiveSources()
+    }
+
+    /// Every plugged receiver has its source, made the first time it is
+    /// seen and kept (its name, its place) for when it comes back.
+    func adoptPluggedReceivers() {
+        let receivers = usb.receivers
+        var claimed = Set<Int>()
+        for source in liveSources {
+            guard let device = source.device else { continue }
+            // Identical dongles (same serial): each source takes its own.
+            let candidates = receivers.filter {
+                !claimed.contains($0.locationID) && $0.vendorID == device.vendorID
+                    && $0.productID == device.productID && $0.serial == device.serial
+            }
+            if let match = candidates.first(where: { $0.locationID == device.locationID }) ?? candidates.first {
+                claimed.insert(match.locationID)
+            }
+        }
+        var added = false
+        for receiver in receivers where !claimed.contains(receiver.locationID) {
+            let model = receiver.sdr?.name ?? receiver.product
+            let names = Set(liveSources.map(\.name))
+            // Another one of the model: told apart by its serial number's end.
+            let serial = receiver.serial.map { String($0.suffix(4)) } ?? ""
+            var name = names.contains(model) && !serial.isEmpty ? "\(model) ·\(serial)" : model
+            var n = 2
+            while names.contains(name) {
+                name = "\(model) \(n)"
+                n += 1
+            }
+            liveSources.append(LiveSource(name: name, address: "", channels: "", device: LiveSource.Device(receiver)))
+            added = true
+        }
+        if added { persistLiveSources() }
     }
 
     func remove(_ source: LiveSource) {

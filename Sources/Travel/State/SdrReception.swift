@@ -79,9 +79,14 @@ struct SdrVorReception: Equatable {
 }
 
 extension AppState {
-    /// Live sources that are SDRs, with whether they are plugged in.
+    /// Plugged SDRs, with whether Travel can open them (free, or already
+    /// its own; not held by another application).
     var sdrSources: [(source: LiveSource, plugged: Bool)] {
-        liveSources.filter(\.isDevice).map { ($0, receiver(for: $0) != nil) }
+        liveSources.filter(\.isDevice).compactMap { source in
+            guard let device = receiver(for: source) else { return nil }
+            let holder = device.ownerProcess?.pid
+            return (source, holder == nil || holder == ProcessInfo.processInfo.processIdentifier)
+        }
     }
 
     func isReceiving(_ frequency: Double, on sourceID: UUID) -> Bool {
