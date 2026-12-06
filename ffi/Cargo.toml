@@ -1,6 +1,8 @@
 # Travel's Rust libraries in one static library: each binding crate (UniFFI)
 # stays in its repository; linked here together they share one Rust runtime
-# and one copy of their common dependencies. Built by scripts/build-ffi.sh.
+# and one copy of their common dependencies. Built by scripts/build-ffi.sh,
+# which takes datalink and desperado next to this repository instead, if
+# they are there.
 [package]
 name = "travel-ffi"
 version = "0.1.0"
@@ -16,8 +18,8 @@ name = "uniffi-bindgen"
 path = "src/bindgen.rs"
 
 [dependencies]
-datalink-ffi = { path = "../../datalink/crates/datalink-ffi" }
-voracious-ffi = { path = "../../desperado/crates/voracious-ffi" }
+datalink-ffi = { git = "https://github.com/xoolive/datalink", rev = "550586cb242f35bb868b772130e602ccfe364f2a", features = ["sdr"] }
+voracious-ffi = { git = "https://github.com/xoolive/desperado", tag = "v0.6.0" }
 uniffi = { version = "0.33", features = ["cli"] }
 
 [profile.release]
@@ -27,3 +29,8 @@ codegen-units = 1
 strip = false
 
 [workspace]
+
+# datalink takes desperado from crates.io, voracious from its repository:
+# one copy for both.
+[patch.crates-io]
+desperado = { git = "https://github.com/xoolive/desperado", tag = "v0.6.0" }

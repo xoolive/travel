@@ -24,11 +24,14 @@ dependencies = [
 [[package]]
 name = "acars"
 version = "0.3.0"
+source = "git+https://github.com/xoolive/datalink?rev=550586cb242f35bb868b772130e602ccfe364f2a#550586cb242f35bb868b772130e602ccfe364f2a"
 dependencies = [
  "base64",
  "deku",
+ "desperado",
  "flate2",
  "hex",
+ "num-complex",
  "rasn",
  "rasn-atn-cpdlc",
  "serde",
@@ -525,10 +528,13 @@ dependencies = [
 [[package]]
 name = "datalink"
 version = "0.3.0"
+source = "git+https://github.com/xoolive/datalink?rev=550586cb242f35bb868b772130e602ccfe364f2a#550586cb242f35bb868b772130e602ccfe364f2a"
 dependencies = [
  "acars",
  "chrono",
+ "desperado",
  "hex",
+ "num-complex",
  "serde",
  "serde_json",
 ]
@@ -536,13 +542,17 @@ dependencies = [
 [[package]]
 name = "datalink-ffi"
 version = "0.3.0"
+source = "git+https://github.com/xoolive/datalink?rev=550586cb242f35bb868b772130e602ccfe364f2a#550586cb242f35bb868b772130e602ccfe364f2a"
 dependencies = [
  "acars",
  "datalink",
+ "desperado",
+ "futures",
  "hex",
  "serde",
  "serde_json",
  "thiserror",
+ "tokio",
  "uniffi",
 ]
 
@@ -573,7 +583,8 @@ dependencies = [
 
 [[package]]
 name = "desperado"
-version = "0.5.2"
+version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "async-compression",
  "biquad",
@@ -588,7 +599,6 @@ dependencies = [
  "serde",
  "tokio",
  "tracing",
- "tracing-subscriber",
  "zstd",
 ]
 
@@ -914,12 +924,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lazy_static"
-version = "1.5.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20870f649af7073d53e38067b2a84312175d56ea15217e1b15bc83506ec50afb"
-
-[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1030,15 +1034,6 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
-]
-
-[[package]]
-name = "nu-ansi-term"
-version = "0.50.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7957b9740744892f114936ab4a57b3f487491bbeafaf8083688b16841a4240e5"
-dependencies = [
- "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1320,7 +1315,8 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rs-hackrf"
-version = "0.5.2"
+version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "nusb",
  "thiserror",
@@ -1329,7 +1325,8 @@ dependencies = [
 
 [[package]]
 name = "rs-rtl"
-version = "0.5.2"
+version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "nusb",
  "thiserror",
@@ -1338,7 +1335,8 @@ dependencies = [
 
 [[package]]
 name = "rs-spy"
-version = "0.5.2"
+version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "num-complex",
  "nusb",
@@ -1471,15 +1469,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
-]
-
-[[package]]
-name = "sharded-slab"
-version = "0.1.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f40ca3c46823713e0d4209592e8d6e826aa57e928f09752619fc696c499637f6"
-dependencies = [
- "lazy_static",
 ]
 
 [[package]]
@@ -1670,15 +1659,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "thread_local"
-version = "1.1.10"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1ad99c4c6d32803332c548b1af0540b357b3f5fc0be8f6c6bfe8b2e6ae784070"
-dependencies = [
- "cfg-if",
-]
-
-[[package]]
 name = "tinyaudio"
 version = "0.1.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1803,32 +1783,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
- "valuable",
-]
-
-[[package]]
-name = "tracing-log"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ee855f1f400bd0e5c02d150ae5de3840039a3f54b025156404e34c23c03f47c3"
-dependencies = [
- "log",
- "once_cell",
- "tracing-core",
-]
-
-[[package]]
-name = "tracing-subscriber"
-version = "0.3.23"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cb7f578e5945fb242538965c2d0b04418d38ec25c79d160cd279bf0731c8d319"
-dependencies = [
- "nu-ansi-term",
- "sharded-slab",
- "smallvec",
- "thread_local",
- "tracing-core",
- "tracing-log",
 ]
 
 [[package]]
@@ -2020,14 +1974,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "valuable"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
-
-[[package]]
 name = "voracious"
-version = "0.5.2"
+version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "biquad",
  "chrono",
@@ -2049,7 +1998,8 @@ dependencies = [
 
 [[package]]
 name = "voracious-ffi"
-version = "0.5.2"
+version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "desperado",
  "rs-rtl",

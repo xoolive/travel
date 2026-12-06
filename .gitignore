@@ -11,7 +11,7 @@ scripts/**/current.json
 scripts/**/smoothed.json
 __pycache__/
 
-# Built from the datalink repository: scripts/build-datalink.sh
+# Built by scripts/build-ffi.sh
 /Vendor/
 
 # Working notes, kept out of the repository

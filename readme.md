@@ -10,11 +10,16 @@ its plots, and a state table can be laid over the map.
 
 ## Run
 
-Requires macOS 14 or later and Xcode (Swift 6 toolchain).
+Requires macOS 14 or later, Xcode (Swift 6 toolchain) and Rust.
 
 ```sh
+./scripts/build-ffi.sh    # once, and when the Rust libraries change
 ./scripts/run.sh
 ```
+
+`build-ffi.sh` builds the Rust libraries (datalink, voracious) at the
+versions `ffi/Cargo.toml` pins, or from `datalink` and `desperado`
+repositories next to this one when they are there.
 
 The script builds the Swift package, wraps the binary in `build/Travel.app`
 and opens it. Options are passed to the app:
