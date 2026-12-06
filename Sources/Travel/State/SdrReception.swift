@@ -234,13 +234,15 @@ extension AppState {
     /// Changes a receiver's settings, kept with it: a datalink reception
     /// takes a new gain at once, and restarts on new channels.
     func updateSdrSettings(_ sourceID: UUID, _ change: (inout SdrSettings) -> Void) {
-        guard var source = liveSources.first(where: { $0.id == sourceID }) else { return }
+        guard let source = liveSources.first(where: { $0.id == sourceID }) else { return }
         let before = source.sdr ?? SdrSettings()
         var after = before
         change(&after)
         guard after != before else { return }
-        source.sdr = after
-        save(source)
+        // Not through `save`, which would stop the reception.
+        var kept = source
+        kept.sdr = after
+        keep(kept)
         guard let reception = datalinkReceptions[sourceID] else { return }
         if after.region != before.region || after.acars != before.acars || after.vdl2 != before.vdl2 {
             stop(source)
@@ -257,7 +259,7 @@ extension AppState {
         stopReception(sourceID)
         stop(source)
         source.sdr = nil
-        save(source)
+        keep(source)
     }
 
     /// Plugged SDRs, with whether Travel can open them (free, or already

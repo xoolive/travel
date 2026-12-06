@@ -18,7 +18,7 @@ name = "uniffi-bindgen"
 path = "src/bindgen.rs"
 
 [dependencies]
-datalink-ffi = { git = "https://github.com/xoolive/datalink", rev = "82d6f99063bd70793bee1f69406f137704fc5f3f", features = ["sdr"] }
+datalink-ffi = { git = "https://github.com/xoolive/datalink", tag = "v0.4.0", features = ["sdr"] }
 voracious-ffi = { git = "https://github.com/xoolive/desperado", tag = "v0.6.0" }
 uniffi = { version = "0.33", features = ["cli"] }
 

@@ -1697,6 +1697,14 @@ final class AppState {
         return "\(device.model) \((same.firstIndex(of: device) ?? 0) + 1)"
     }
 
+    /// Replaces a source's description (a receiver's settings), kept for
+    /// the next launch; what it runs goes on, unlike `save`.
+    func keep(_ source: LiveSource) {
+        guard let i = liveSources.firstIndex(where: { $0.id == source.id }) else { return }
+        liveSources[i] = source
+        persistLiveSources()
+    }
+
     /// The datalink feed receiving on a receiver, if any.
     func datalinkFeed(_ id: UUID) -> SdrDatalinkFeed? {
         feeds[id] as? SdrDatalinkFeed
