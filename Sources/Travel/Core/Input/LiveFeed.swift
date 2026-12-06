@@ -42,6 +42,8 @@ struct LiveSource: Identifiable, Codable, Hashable {
     var device: Device?
     /// A service connected to directly (no Redis); nil for Redis and receivers.
     var service: Service?
+    /// A receiver's settings; nil for the defaults.
+    var sdr: SdrSettings?
 
     /// Airframes.io: keep only messages within this many kilometres of the
     /// aircraft followed (the user's, else the selected one, else the Mac);
@@ -77,6 +79,25 @@ struct LiveSource: Identifiable, Codable, Hashable {
     var channelList: [String] {
         channels.split(whereSeparator: { $0 == " " || $0 == "," }).map(String.init)
     }
+}
+
+/// Tuner gain, as the panels set it.
+enum SdrGain: Codable, Hashable {
+    case auto
+    /// RTL-SDR tuner gain, dB.
+    case manual(Double)
+    /// Airspy stages, dB.
+    case stages(lna: Double, mixer: Double, vga: Double)
+}
+
+/// What a receiver keeps between uses: its gain, and the datalink channels
+/// chosen (nil: every channel of the region).
+struct SdrSettings: Codable, Hashable {
+    var gain: SdrGain?
+    /// `europe`, `north-america`, `world`; nil: from the Mac's region.
+    var region: String?
+    var acars: [UInt32]?
+    var vdl2: [UInt32]?
 }
 
 extension LiveSource {

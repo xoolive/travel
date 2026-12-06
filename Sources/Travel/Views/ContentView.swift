@@ -25,7 +25,6 @@ extension View {
 struct ContentView: View {
     @Bindable var state: AppState
     @State private var style: GlobeStyle = .standard
-    @State var showTable = false
     /// The sources panel: open at launch, unless recordings are opened with it.
     @State var showSources = true
     @State private var isDropTarget = false
@@ -102,7 +101,7 @@ struct ContentView: View {
                     .transition(.opacity)
                 }
                 Spacer(minLength: 0)
-                if showTable {
+                if state.showsTable {
                     // A drawer above the clock: at most half the window.
                     EntityTable(state: state, maxHeight: windowHeight / 2)
                         .clipShape(RoundedRectangle(cornerRadius: Layout.corner, style: .continuous))
@@ -188,7 +187,7 @@ struct ContentView: View {
             .toggleStyle(.button)
             .help("Show live sources and recordings")
 
-            Toggle(isOn: $showTable) {
+            Toggle(isOn: $state.showsTable) {
                 Image(systemName: "tablecells")
             }
             .toggleStyle(.button)
@@ -225,7 +224,7 @@ struct ContentView: View {
             .help("Show my position")
 
             Button {
-                showTable = false
+                state.showsTable = false
                 zoomRequest += 1
             } label: {
                 Image(systemName: "scope")

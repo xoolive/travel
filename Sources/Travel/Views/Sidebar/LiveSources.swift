@@ -30,7 +30,8 @@ struct LiveRow: View {
                     .truncationMode(.middle)
             }
             Spacer(minLength: 4)
-            if source.isDevice, state.vorReceptions[source.id] != nil {
+            if source.isDevice, state.receiver(for: source) != nil {
+                let vor = state.vorReceptions[source.id] != nil
                 Button {
                     showsPanel.toggle()
                 } label: {
@@ -38,10 +39,14 @@ struct LiveRow: View {
                         .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.borderless)
-                .help("Gain, sample rate, VORs and recording")
+                .help(vor ? "Gain, sample rate, VORs and recording" : "Datalink: region, channels, gain")
                 .padding(.trailing, SidebarHeader<EmptyView>.trailingInset)
                 .popover(isPresented: $showsPanel, arrowEdge: .trailing) {
-                    SdrPanel(state: state, sourceID: source.id)
+                    if vor {
+                        SdrPanel(state: state, sourceID: source.id)
+                    } else {
+                        DatalinkPanel(state: state, sourceID: source.id)
+                    }
                 }
             }
             if source.isDevice, state.datalinkReceptions[source.id] != nil {
@@ -111,8 +116,13 @@ struct LiveRow: View {
                     Button("Quit \(app.localizedName ?? owner.name)") { app.terminate() }
                 }
             }
-            Button(source.isDevice ? "Rename…" : "Edit…", action: onEdit)
-            if !source.isDevice {
+            if source.isDevice {
+                Button("Datalink Settings…") { showsPanel = true }
+                    .disabled(state.vorReceptions[source.id] != nil)
+                Button("Reset") { state.resetReceiver(source.id) }
+                    .help("Default name and settings; what it receives is stopped")
+            } else {
+                Button("Edit…", action: onEdit)
                 Button("Remove") { state.remove(source) }
             }
             Divider()

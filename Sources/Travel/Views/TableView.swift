@@ -1,5 +1,9 @@
 import SwiftUI
 
+/// The table's tabs: aircraft heard here, aircraft with datalink messages
+/// (received or relayed by Airframes.io), ships.
+enum TableTab: Hashable { case aircraft, datalink, ships }
+
 private typealias Column = TableColumn<Entity, KeyPathComparator<Entity>, Text, Text>
 
 private let clockFormatter: DateFormatter = {
@@ -21,11 +25,7 @@ struct EntityTable: View {
     @Bindable var state: AppState
     /// The table never grows beyond this.
     var maxHeight: CGFloat = .infinity
-    @State private var tab: Tab = .aircraft
 
-    /// Aircraft heard here, aircraft with datalink messages (received or
-    /// relayed by Airframes.io), ships.
-    private enum Tab: Hashable { case aircraft, datalink, ships }
     /// Busiest targets first.
     @State private var order = [KeyPathComparator(\Entity.count, order: .reverse)]
     @State private var search = ""
@@ -35,7 +35,7 @@ struct EntityTable: View {
     private var rows: [Entity] {
         state.panelEntities
             .filter { entity in
-                switch tab {
+                switch state.tableTab {
                 case .aircraft: entity.kind == .aircraft && !entity.relayedOnly && (showsInterrogated || !entity.interrogatedOnly)
                 // The user's own flight always, even before its first message.
                 case .datalink: entity.kind == .aircraft && !entity.interrogatedOnly && (entity.datalinkCount > 0 || entity.id == state.mineID)
@@ -53,10 +53,10 @@ struct EntityTable: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Picker("Kind", selection: $tab) {
-                    Text("Aircraft").tag(Tab.aircraft)
-                    Text("Datalink").tag(Tab.datalink)
-                    Text("Ships").tag(Tab.ships)
+                Picker("Kind", selection: $state.tableTab) {
+                    Text("Aircraft").tag(TableTab.aircraft)
+                    Text("Datalink").tag(TableTab.datalink)
+                    Text("Ships").tag(TableTab.ships)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -65,7 +65,7 @@ struct EntityTable: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 Spacer()
-                if tab == .aircraft {
+                if state.tableTab == .aircraft {
                     Toggle("TCAS targets", isOn: $showsInterrogated)
                         .toggleStyle(.checkbox)
                         .help("Also list aircraft only interrogated on 1030 MHz (by our TCAS or a radar), never heard: no position")
@@ -76,7 +76,7 @@ struct EntityTable: View {
             }
             .padding(8)
 
-            switch tab {
+            switch state.tableTab {
             case .aircraft:
                 Table(rows, selection: $state.selectedID, sortOrder: $order) {
                     aircraftIdentity
@@ -101,7 +101,7 @@ struct EntityTable: View {
         .frame(height: min(maxHeight, Self.chrome + CGFloat(Self.visibleRows) * Self.rowHeight))
         .onChange(of: state.dataset?.id, initial: true) {
             guard let dataset = state.dataset, !dataset.isLive else { return }
-            tab = dataset.count(of: .aircraft) == 0 ? .ships : dataset.hasReceivedAircraft ? .aircraft : .datalink
+            state.tableTab = dataset.count(of: .aircraft) == 0 ? .ships : dataset.hasReceivedAircraft ? .aircraft : .datalink
         }
     }
 

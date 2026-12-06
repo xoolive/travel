@@ -6,8 +6,9 @@ import Foundation
 /// JSON line the `datalink` CLI writes, ingested like any other and appended
 /// to the day's recording (`~/Documents/data/travel/vdl2/<year>/<yyyyMMdd>_sdr.jsonl`).
 ///
-/// The device's sample rate is the first of its rates that takes every
-/// channel of the region (else the widest), and that the device accepts.
+/// The device's sample rate is the first of the rates given that takes
+/// every channel chosen (else the one taking most), and that the device
+/// accepts.
 final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
     /// What the device was opened with.
     struct Tuning: Sendable, Equatable {
@@ -21,8 +22,8 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
     private let name: String
     private let uri: String
     private let rates: [UInt32]
-    private let services: [DatalinkService]
-    private let country: String?
+    private let channels: [DatalinkChannel]
+    private let gain: DatalinkGain
     private let queue = DispatchQueue(label: "travel.sdr-datalink")
     private let onStatus: @Sendable (LiveFeed.Status) -> Void
     private let onBatch: @Sendable ([Series]) -> Void
@@ -40,7 +41,7 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
 
     /// `rates`: the device's, in order of preference.
     init(
-        name: String, uri: String, rates: [UInt32], services: [DatalinkService], country: String?,
+        name: String, uri: String, rates: [UInt32], channels: [DatalinkChannel], gain: DatalinkGain,
         onStatus: @escaping @Sendable (LiveFeed.Status) -> Void,
         onBatch: @escaping @Sendable ([Series]) -> Void,
         onTuned: @escaping @Sendable (Tuning) -> Void,
@@ -49,8 +50,8 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
         self.name = name
         self.uri = uri
         self.rates = rates
-        self.services = services
-        self.country = country
+        self.channels = channels
+        self.gain = gain
         self.onStatus = onStatus
         self.onBatch = onBatch
         self.onTuned = onTuned
@@ -85,7 +86,7 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
 
     /// The rates whose plan takes every channel first, then the others.
     private func open() {
-        let plans = rates.map { (rate: $0, plan: datalinkPlan(services: services, country: country, sampleRate: $0)) }
+        let plans = rates.map { (rate: $0, plan: datalinkPlanChannels(channels: channels, sampleRate: $0)) }
         let ordered = plans.filter { $0.plan.leftOut.isEmpty }
             + plans.filter { !$0.plan.leftOut.isEmpty }.sorted { $0.plan.channels.count > $1.plan.channels.count }
         var failure = "no sample rate accepted"
@@ -93,7 +94,9 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
             let settings = DatalinkSettings(device: uri, sampleRate: rate, centerHz: plan.centerHz,
                                             channels: plan.channels, name: name)
             do {
-                receiver = try DatalinkReceiver.start(settings: settings, listener: Listener(feed: self))
+                let receiver = try DatalinkReceiver.start(settings: settings, listener: Listener(feed: self))
+                if gain != .auto { try? receiver.setGain(gain: gain) }
+                self.receiver = receiver
                 onTuned(Tuning(sampleRate: rate, centerHz: plan.centerHz, channels: plan.channels.count,
                                leftOut: plan.leftOut.count))
                 onStatus(.connected)
@@ -103,6 +106,14 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
             }
         }
         onStatus(.failed(failure))
+    }
+
+    /// Applied without interrupting the samples.
+    func setGain(_ gain: DatalinkGain) {
+        queue.async { [self] in
+            guard let receiver else { return }
+            DispatchQueue.global().async { try? receiver.setGain(gain: gain) }
+        }
     }
 
     private func flush() {

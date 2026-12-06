@@ -24,7 +24,7 @@ dependencies = [
 [[package]]
 name = "acars"
 version = "0.3.0"
-source = "git+https://github.com/xoolive/datalink?rev=550586cb242f35bb868b772130e602ccfe364f2a#550586cb242f35bb868b772130e602ccfe364f2a"
+source = "git+https://github.com/xoolive/datalink?rev=82d6f99063bd70793bee1f69406f137704fc5f3f#82d6f99063bd70793bee1f69406f137704fc5f3f"
 dependencies = [
  "base64",
  "deku",
@@ -528,7 +528,7 @@ dependencies = [
 [[package]]
 name = "datalink"
 version = "0.3.0"
-source = "git+https://github.com/xoolive/datalink?rev=550586cb242f35bb868b772130e602ccfe364f2a#550586cb242f35bb868b772130e602ccfe364f2a"
+source = "git+https://github.com/xoolive/datalink?rev=82d6f99063bd70793bee1f69406f137704fc5f3f#82d6f99063bd70793bee1f69406f137704fc5f3f"
 dependencies = [
  "acars",
  "chrono",
@@ -542,7 +542,7 @@ dependencies = [
 [[package]]
 name = "datalink-ffi"
 version = "0.3.0"
-source = "git+https://github.com/xoolive/datalink?rev=550586cb242f35bb868b772130e602ccfe364f2a#550586cb242f35bb868b772130e602ccfe364f2a"
+source = "git+https://github.com/xoolive/datalink?rev=82d6f99063bd70793bee1f69406f137704fc5f3f#82d6f99063bd70793bee1f69406f137704fc5f3f"
 dependencies = [
  "acars",
  "datalink",

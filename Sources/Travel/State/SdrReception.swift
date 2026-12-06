@@ -2,15 +2,16 @@ import Datalink
 import Foundation
 import VoraciousFFI
 
-/// Tuner gain, as the panel sets it.
-enum SdrGain: Equatable {
-    case auto
-    /// RTL-SDR tuner gain, dB.
-    case manual(Double)
-    /// Airspy stages, dB.
-    case stages(lna: Double, mixer: Double, vga: Double)
-
+extension SdrGain {
     var setting: GainSetting {
+        switch self {
+        case .auto: .auto
+        case let .manual(db): .manual(db: db)
+        case let .stages(lna, mixer, vga): .stages(lna: lna, mixer: mixer, vga: vga)
+        }
+    }
+
+    var datalink: DatalinkGain {
         switch self {
         case .auto: .auto
         case let .manual(db): .manual(db: db)
@@ -107,16 +108,31 @@ struct SdrDatalinkReception: Equatable {
             }
         }
 
-        /// The device's rates, preferred first: the lowest that takes a
-        /// region's channels (some 300 kHz for one service); an Airspy R2
-        /// refuses the Mini's rates, and the other way round.
-        func rates(_ driver: String) -> [UInt32] {
-            switch (driver, self) {
-            case ("rtlsdr", _): [1_050_000, 2_100_000]
-            case ("airspy", .both): [10_000_000, 6_000_000]
-            default: [2_500_000, 3_000_000]
-            }
+    }
+
+    /// The device's rates for these channels, preferred first: the lowest
+    /// that takes them all (less to process). An RTL-SDR takes 0.225–0.3
+    /// and 0.9–3.2 MS/s (reliably up to 2.4); an Airspy R2 2.5 and 10, a
+    /// Mini 3 and 6, each refusing the other's.
+    static func rates(_ driver: String, for channels: [DatalinkChannel]) -> [UInt32] {
+        let needed = datalinkRequiredRate(channels: channels)
+        func up(_ rate: UInt32, _ step: UInt32) -> UInt32 { (rate + step - 1) / step * step }
+        switch driver {
+        case "rtlsdr":
+            if needed <= 300_000 { return [max(up(needed, 10_000), 250_000)] }
+            if needed <= 960_000 { return [960_000] }
+            return [min(up(needed, 50_000), 2_400_000)]
+        default:
+            let rates: [UInt32] = [2_500_000, 3_000_000, 6_000_000, 10_000_000]
+            let enough = rates.filter { $0 >= needed }
+            return enough + rates.filter { $0 < needed }.reversed()
         }
+    }
+
+    /// The default gain: an RTL-SDR's high, as dumpvdl2 users set it (its
+    /// automatic gain hears less); an Airspy's automatic.
+    static func defaultGain(_ driver: String) -> SdrGain {
+        driver == "rtlsdr" ? .manual(40.2) : .auto
     }
 
     let task: Task
@@ -154,13 +170,17 @@ extension AppState {
             reportSdr(source.name, "not plugged in, or not an RTL-SDR or Airspy")
             return
         }
-        // An RTL-SDR: a high manual gain, as dumpvdl2 users set it, rather
-        // than the tuner's automatic gain.
-        let opened = driver == "rtlsdr" ? uri + (uri.contains("?") ? "&" : "?") + "gain=40" : uri
+        let settings = source.sdr ?? SdrSettings()
+        let channels = datalinkChannels(task.services, settings)
+        guard !channels.isEmpty else {
+            reportSdr(source.name, "no \(task.rawValue) channel chosen (the receiver's datalink settings)")
+            return
+        }
+        let gain = settings.gain ?? SdrDatalinkReception.defaultGain(driver)
         let (onStatus, onBatch) = liveCallbacks(sourceID)
         let feed = SdrDatalinkFeed(
-            name: source.name, uri: opened, rates: task.rates(driver), services: task.services,
-            country: Locale.current.region?.identifier,
+            name: source.name, uri: uri, rates: SdrDatalinkReception.rates(driver, for: channels),
+            channels: channels, gain: gain.datalink,
             onStatus: { [weak self] status in
                 onStatus(status)
                 guard case let .failed(message) = status else { return }
@@ -181,6 +201,61 @@ extension AppState {
         )
         datalinkReceptions[sourceID] = SdrDatalinkReception(task: task)
         run(feed, for: source)
+        // What is received, positions or not: the table's datalink tab.
+        tableTab = .datalink
+        showsTable = true
+    }
+
+    /// The region a receiver's datalink channels are chosen in.
+    func datalinkRegion(_ settings: SdrSettings) -> DatalinkRegion {
+        switch settings.region {
+        case "europe": .europe
+        case "north-america": .northAmerica
+        case "world": .world
+        default: Datalink.datalinkRegion(country: Locale.current.region?.identifier ?? "")
+        }
+    }
+
+    /// The channels chosen for these services: the region's, unless picked.
+    func datalinkChannels(_ services: [DatalinkService], _ settings: SdrSettings) -> [DatalinkChannel] {
+        let region = datalinkRegion(settings)
+        return services.flatMap { service in
+            let picked = service == .acars ? settings.acars : settings.vdl2
+            return (picked ?? Datalink.datalinkChannels(service: service, region: region))
+                .map { DatalinkChannel(service: service, frequencyHz: $0) }
+        }
+    }
+
+    /// Changes a receiver's settings, kept with it: a datalink reception
+    /// takes a new gain at once, and restarts on new channels.
+    func updateSdrSettings(_ sourceID: UUID, _ change: (inout SdrSettings) -> Void) {
+        guard var source = liveSources.first(where: { $0.id == sourceID }) else { return }
+        let before = source.sdr ?? SdrSettings()
+        var after = before
+        change(&after)
+        guard after != before else { return }
+        source.sdr = after
+        save(source)
+        guard let reception = datalinkReceptions[sourceID] else { return }
+        if after.region != before.region || after.acars != before.acars || after.vdl2 != before.vdl2 {
+            stop(source)
+            receiveDatalink(reception.task, on: sourceID)
+        } else if after.gain != before.gain, let driver = driver(of: source) {
+            datalinkFeed(sourceID)?.setGain((after.gain ?? SdrDatalinkReception.defaultGain(driver)).datalink)
+        }
+    }
+
+    /// Back to how it was first plugged in: default name and settings,
+    /// whatever it was doing stopped.
+    func resetReceiver(_ sourceID: UUID) {
+        guard var source = liveSources.first(where: { $0.id == sourceID }) else { return }
+        stopReception(sourceID)
+        stop(source)
+        source.sdr = nil
+        if let device = receiver(for: source) {
+            source.name = defaultReceiverName(device, excluding: sourceID)
+        }
+        save(source)
     }
 
     /// Plugged SDRs, with whether Travel can open them (free, or already

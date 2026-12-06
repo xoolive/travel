@@ -505,6 +505,10 @@ final class AppState {
 
     /// VOR receptions running on SDRs, by live source.
     var vorReceptions: [UUID: SdrVorReception] = [:]
+    /// The table under the map, and its tab.
+    var showsTable = false
+    var tableTab: TableTab = .aircraft
+
     /// Datalink received on SDRs, by live source (their feed in `feeds`).
     var datalinkReceptions: [UUID: SdrDatalinkReception] = [:]
     /// Their waterfalls, while a panel shows one.
@@ -1666,20 +1670,31 @@ final class AppState {
         }
         var added = false
         for receiver in receivers where !claimed.contains(receiver.locationID) {
-            let model = receiver.sdr?.name ?? receiver.product
-            let names = Set(liveSources.map(\.name))
-            // Another one of the model: told apart by its serial number's end.
-            let serial = receiver.serial.map { String($0.suffix(4)) } ?? ""
-            var name = names.contains(model) && !serial.isEmpty ? "\(model) ·\(serial)" : model
-            var n = 2
-            while names.contains(name) {
-                name = "\(model) \(n)"
-                n += 1
-            }
+            let name = defaultReceiverName(receiver, excluding: nil)
             liveSources.append(LiveSource(name: name, address: "", channels: "", device: LiveSource.Device(receiver)))
             added = true
         }
         if added { persistLiveSources() }
+    }
+
+    /// Its model's name; another one of the model is told apart by its
+    /// serial number's end.
+    func defaultReceiverName(_ receiver: UsbDevice, excluding id: UUID?) -> String {
+        let model = receiver.sdr?.name ?? receiver.product
+        let names = Set(liveSources.filter { $0.id != id }.map(\.name))
+        let serial = receiver.serial.map { String($0.suffix(4)) } ?? ""
+        var name = names.contains(model) && !serial.isEmpty ? "\(model) ·\(serial)" : model
+        var n = 2
+        while names.contains(name) {
+            name = "\(model) \(n)"
+            n += 1
+        }
+        return name
+    }
+
+    /// The datalink feed receiving on a receiver, if any.
+    func datalinkFeed(_ id: UUID) -> SdrDatalinkFeed? {
+        feeds[id] as? SdrDatalinkFeed
     }
 
     func remove(_ source: LiveSource) {
