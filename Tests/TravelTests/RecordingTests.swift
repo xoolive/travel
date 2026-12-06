@@ -164,3 +164,16 @@ func temporaryFile(_ name: String, _ text: String) throws -> URL {
         #expect(dataset.entities(at: t + 400).allSatisfy { $0.id != "440170" })
     }
 }
+
+@Suite struct SelfPublishedTests {
+    /// What Travel publishes is left out once by its own Redis source.
+    @Test func ownMessagesAreTakenOnce() {
+        let line = #"{"timestamp":1.5,"uf":"0","icao24":"abcdef"}"#
+        SelfPublished.shared.record(line)
+        var bytes = Array(line.utf8)
+        #expect(bytes.withUnsafeBytes { SelfPublished.shared.take($0) })
+        #expect(!bytes.withUnsafeBytes { SelfPublished.shared.take($0) })
+        bytes[2] = UInt8(ascii: "T")
+        #expect(!bytes.withUnsafeBytes { SelfPublished.shared.take($0) })
+    }
+}

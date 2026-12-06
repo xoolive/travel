@@ -237,6 +237,7 @@ extension AppState {
                 Task { @MainActor in self?.datalinkReceptions[sourceID]?.messages = count }
             }
         )
+        if source.sdr?.publishUplink == true { feed.publish(to: redisAddress) }
         start(feed, .uplink, on: source)
     }
 
@@ -261,6 +262,12 @@ extension AppState {
             return
         }
         backfill([url])
+    }
+
+    /// Where decoded messages are published: the first Redis source's
+    /// server, else the local one.
+    var redisAddress: String {
+        liveSources.first { !$0.isDevice && $0.service == nil }?.address ?? "127.0.0.1:6379"
     }
 
     /// The region a receiver's datalink channels are chosen in.
@@ -302,6 +309,9 @@ extension AppState {
             receiveDatalink(reception.task, on: sourceID)
         } else if after.gain != before.gain, let driver = driver(of: source) {
             sdrFeed(sourceID)?.setGain(after.gain ?? SdrDatalinkReception.defaultGain(driver))
+        }
+        if after.publishUplink != before.publishUplink, let feed = sdrFeed(sourceID) as? SdrUplinkFeed {
+            feed.publish(to: after.publishUplink == true ? redisAddress : nil)
         }
     }
 

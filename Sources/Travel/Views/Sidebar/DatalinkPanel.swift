@@ -49,6 +49,11 @@ struct DatalinkPanel: View {
             Divider()
             gain(driver, settings)
             Divider()
+            Toggle("Publish on Redis", isOn: Binding(
+                get: { settings.publishUplink == true },
+                set: { on in state.updateSdrSettings(sourceID) { $0.publishUplink = on ? true : nil } }
+            ))
+            .help("Each interrogation also on \(state.redisAddress), channel uplink1030, as the uplink1030 CLI does (Travel's own Redis source leaves them out)")
             Text(reception.caption)
                 .font(.caption)
                 .foregroundStyle(.secondary)

@@ -98,6 +98,8 @@ struct SdrSettings: Codable, Hashable {
     var region: String?
     var acars: [UInt32]?
     var vdl2: [UInt32]?
+    /// Interrogations decoded here also published on Redis (`uplink1030`).
+    var publishUplink: Bool?
 }
 
 extension LiveSource {
@@ -291,8 +293,11 @@ final class LiveFeed: LiveFeeding, @unchecked Sendable {
                       case let .bulk(kind) = items[0], case let .bulk(payload) = items[items.count - 1]
                 else { continue }
                 let name = String(decoding: UnsafeRawBufferPointer(rebasing: bytes[kind]), as: UTF8.self)
-                if (name == "message" && items.count == 3) || (name == "pmessage" && items.count == 4) {
-                    builder.ingest(line: UnsafeRawBufferPointer(rebasing: bytes[payload]))
+                let line = UnsafeRawBufferPointer(rebasing: bytes[payload])
+                // What Travel published itself is already in.
+                if (name == "message" && items.count == 3) || (name == "pmessage" && items.count == 4),
+                   !SelfPublished.shared.take(line) {
+                    builder.ingest(line: line)
                 }
             }
         }

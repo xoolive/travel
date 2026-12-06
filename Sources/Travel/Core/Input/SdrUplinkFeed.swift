@@ -41,6 +41,7 @@ final class SdrUplinkFeed: SdrFeeding, @unchecked Sendable {
     private var messages = 0
     private var reported = 0
     private var spectrum = false
+    private var publisher: RedisPublisher?
     private var backoff = Backoff()
 
     init(
@@ -74,6 +75,8 @@ final class SdrUplinkFeed: SdrFeeding, @unchecked Sendable {
     func stop() {
         queue.async { [self] in
             stopped = true
+            publisher?.stop()
+            publisher = nil
             timer?.cancel()
             timer = nil
             let receiver = self.receiver
@@ -120,6 +123,16 @@ final class SdrUplinkFeed: SdrFeeding, @unchecked Sendable {
         }
     }
 
+    /// Each interrogation also published on this Redis server (host:port),
+    /// on `uplink1030` as the CLI does; nil: not published.
+    func publish(to address: String?) {
+        queue.async { [self] in
+            guard publisher?.address != address, !stopped else { return }
+            publisher?.stop()
+            publisher = address.map { RedisPublisher(address: $0, channel: "uplink1030") }
+        }
+    }
+
     func showSpectrum(_ shown: Bool) {
         queue.async { [self] in
             spectrum = shown
@@ -150,6 +163,7 @@ final class SdrUplinkFeed: SdrFeeding, @unchecked Sendable {
         queue.async { [self] in
             guard !stopped else { return }
             messages += 1
+            publisher?.publish(json)
             var bytes = Array(json.utf8)
             bytes.withUnsafeBytes { builder.ingest(line: $0) }
             bytes.append(0x0A)
