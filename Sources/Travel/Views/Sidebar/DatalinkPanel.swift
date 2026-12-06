@@ -35,10 +35,12 @@ struct DatalinkPanel: View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Datalink on \(source.name)").font(.headline)
             if let waterfall, state.datalinkReceptions[sourceID] != nil {
-                // The channels received, marked by their kHz.
+                // The channels received: ACARS marked by their kHz; VDL2's,
+                // ten in 300 kHz, by their lines alone.
                 let marks = state.datalinkChannels(state.datalinkReceptions[sourceID]!.task.services, settings)
                     .map { channel in
-                        (Double(channel.frequencyHz) / 1e6, String(format: "%03d", channel.frequencyHz / 1000 % 1000))
+                        (Double(channel.frequencyHz) / 1e6,
+                         channel.service == .vdl2 ? "" : String(format: "%03d", channel.frequencyHz / 1000 % 1000))
                     }
                 WaterfallView(waterfall: waterfall, vors: marks)
             }

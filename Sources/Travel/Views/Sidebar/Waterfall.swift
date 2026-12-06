@@ -82,7 +82,8 @@ final class Waterfall {
 /// The waterfall with the band's edges, its centre and the VORs received.
 struct WaterfallView: View {
     let waterfall: Waterfall
-    /// Frequencies marked (VORs, datalink channels): MHz, label.
+    /// Frequencies marked (VORs, datalink channels): MHz, label (empty:
+    /// the line alone).
     let vors: [(Double, String)]
 
     var body: some View {
@@ -134,7 +135,8 @@ struct WaterfallView: View {
                 path.addLine(to: CGPoint(x: x, y: size.height))
             }
             .stroke(colour, style: StrokeStyle(lineWidth: 1, dash: label == nil ? [] : [2, 2]))
-            if let label {
+            // An empty label: the dashed line alone.
+            if let label, !label.isEmpty {
                 Text(label)
                     .font(.system(size: 9, weight: .semibold, design: .monospaced))
                     .foregroundStyle(.white)
