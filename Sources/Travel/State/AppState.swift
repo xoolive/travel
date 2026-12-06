@@ -1212,8 +1212,10 @@ final class AppState {
                          aircraftType: plan.aircraftType, departure: departure, arrival: arrival)
     }
 
-    /// Zooms on an airport: its runways when OSM gave them, else its position.
+    /// Zooms on an airport: its runways when OSM gave them, else its
+    /// position; its layout loaded if it was not.
     func focus(airport icao: String) {
+        requestLayout(icao)
         let ends = airportLayouts[icao]?.runways.map(\.position) ?? []
         guard let center = ends.isEmpty ? Airports.position(of: icao) : Self.middle(ends) else { return }
         let extent = 2 * (ends.map { Geo.distance($0, center) }.max() ?? 2_000)
