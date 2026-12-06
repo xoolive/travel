@@ -109,7 +109,9 @@ struct SourceList: View {
                 // Radials decoded by voracious: shown on the map together,
                 // one card at a time.
                 ForEach(state.vorSessions) { session in
-                    VorSessionRow(session: session, selected: session.id == state.selectedVorSession)
+                    VorSessionRow(session: session, selected: session.id == state.selectedVorSession,
+                                  decoding: state.decoding.contains(session.url.path),
+                                  stop: { state.stopDecoding(sessionsOf: session.url) })
                         .contentShape(Rectangle())
                         .onTapGesture {
                             state.selectVorSession(state.selectedVorSession == session.id ? nil : session.id)
@@ -117,6 +119,9 @@ struct SourceList: View {
                         .help(session.url.path)
                         .contextMenu {
                             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([session.url]) }
+                            if state.decoding.contains(session.url.path) {
+                                Button("Stop Decoding") { state.stopDecoding(sessionsOf: session.url) }
+                            }
                             Button("Remove") { state.removeVorSession(session.id) }
                         }
                 }
@@ -203,6 +208,9 @@ struct SidebarHeader<Trailing: View>: View {
 struct VorSessionRow: View {
     let session: VorSession
     let selected: Bool
+    /// Its recording (or SDR) is being decoded: a spinner, and a stop button.
+    var decoding = false
+    var stop: () -> Void = {}
 
     var body: some View {
         HStack(alignment: .center, spacing: 6) {
@@ -226,6 +234,17 @@ struct VorSessionRow: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
+            }
+            if decoding {
+                Spacer(minLength: 4)
+                ProgressView()
+                    .controlSize(.mini)
+                Button(action: stop) {
+                    Image(systemName: "stop.fill")
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.borderless)
+                .help(session.url.path.hasPrefix("/sdr/") ? "Stop receiving" : "Stop decoding \(session.url.lastPathComponent)")
             }
         }
         .padding(.vertical, 1)

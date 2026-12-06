@@ -642,6 +642,8 @@ final class AppState {
         // The clock on the recording from its first radial (not 1970).
         if !hadTime, dataset == nil, vorReceptions.isEmpty, vorSessions.contains(where: { $0.start != nil }) { spanVorSessions() }
         guard ended, decoders[url.path] != nil || decoding.contains(url.path) else {
+            // Stopped by hand: its activity ends with it.
+            if ended { endActivity(activity) }
             if !errors.isEmpty { endActivity(beginActivity(url.lastPathComponent), error: errors.joined(separator: "\n")) }
             return
         }
@@ -719,6 +721,18 @@ final class AppState {
         playback = nil
         playingVorSession = nil
         if let p { Task.detached { p.stop() } }
+    }
+
+    /// Stops what decodes a session's recording or SDR; the sessions keep
+    /// their radials, those without any go.
+    func stopDecoding(sessionsOf url: URL) {
+        if let reception = vorReceptions.values.first(where: { $0.url == url }) {
+            stopReception(reception.sourceID)
+            return
+        }
+        stopDecoding(url)
+        vorSessions.removeAll { $0.url == url && $0.observations.isEmpty }
+        if let selected = selectedVorSession, !vorSessions.contains(where: { $0.id == selected }) { selectVorSession(nil) }
     }
 
     private func stopDecoding(_ url: URL) {
