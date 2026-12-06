@@ -898,7 +898,7 @@ final class AppState {
     // MARK: Own flights: their filed plans from B2B
 
     /// Own flights departing within this many seconds get their plan fetched.
-    static let upcomingHorizon = 12 * 3600.0
+    static let upcomingHorizon = 24 * 3600.0
 
     /// Where the B2B plan of one own flight stands.
     struct PlanStatus: Equatable {
@@ -927,7 +927,7 @@ final class AppState {
     private(set) var requestedFocus: MapFocus?
 
     /// The own flights the sidebar lists: in the air, or departing or
-    /// arrived within 12 hours of now (wall clock), by departure.
+    /// arrived within 24 hours of now (wall clock), by departure.
     /// Also, whenever they flew, those whose plan is loaded.
     var listedFlights: [OwnFlight] {
         let now = Date().timeIntervalSince1970
@@ -962,7 +962,7 @@ final class AppState {
     var selectedPlanID: String?
 
     /// Every 15 minutes: re-read Flighty, and for each own flight departing in
-    /// the next 12 hours or in the air, fetch its filed plan with
+    /// the next 24 hours or in the air, fetch its filed plan with
     /// atmlab (at most every 30 minutes per flight: the plan may change until
     /// departure) and show it.
     private func startUpcomingPlans() {
@@ -1032,7 +1032,7 @@ final class AppState {
             refreshMine()
         }
         let now = Date().timeIntervalSince1970
-        // Departing within 12 hours, or in the air (its plan may still change,
+        // Departing within 24 hours, or in the air (its plan may still change,
         // and a Travel restarted in flight needs it again).
         let upcoming = flights.filter { $0.departure <= now + Self.upcomingHorizon && $0.arrival >= now }
         for flight in upcoming {

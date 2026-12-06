@@ -24,7 +24,7 @@ struct FlightsSection: View {
                         Image(systemName: "arrow.clockwise")
                     }
                     .buttonStyle(.borderless)
-                    .help("Read Flighty again and fetch the plans of flights departing within 12 hours")
+                    .help("Read Flighty again and fetch the plans of flights departing within 24 hours")
                 }
             }
         
@@ -62,7 +62,7 @@ struct FlightsSection: View {
                     }
             }
             if state.listedFlights.isEmpty && state.otherPlans.isEmpty {
-                Text("No flight within 12 hours")
+                Text("No flight within 24 hours")
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }

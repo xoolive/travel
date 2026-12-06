@@ -126,10 +126,10 @@ extension ContentView {
             fflush(stdout)
         }
         // --upcoming: fetch the plans of own flights departing in the next
-        // 12 hours now, and print what happened.
+        // 24 hours now, and print what happened.
         if options.contains("--upcoming") {
             let flights = await state.fetchUpcomingPlans(force: true)
-            print("\(flights.count) own flights departing in the next 12 hours")
+            print("\(flights.count) own flights departing in the next 24 hours")
             for flight in flights {
                 let departure = Date(timeIntervalSince1970: flight.departure).formatted(.iso8601)
                 let status = state.planStatus[flight.id]
