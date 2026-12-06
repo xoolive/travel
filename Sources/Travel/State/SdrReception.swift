@@ -1,3 +1,4 @@
+import Datalink
 import Foundation
 import VoraciousFFI
 
@@ -78,14 +79,118 @@ struct SdrVorReception: Equatable {
     }
 }
 
+/// Datalink received on one SDR: VHF ACARS, VDL2, or both (an Airspy).
+struct SdrDatalinkReception: Equatable {
+    /// What a device can be asked for.
+    enum Task: String, CaseIterable, Identifiable {
+        case acars = "VHF ACARS"
+        case vdl2 = "VDL2"
+        case both = "VHF ACARS + VDL2"
+
+        var id: String { rawValue }
+
+        var services: [DatalinkService] {
+            switch self {
+            case .acars: [.acars]
+            case .vdl2: [.vdl2]
+            case .both: [.acars, .vdl2]
+            }
+        }
+
+        /// ACARS (131 MHz) and VDL2 (136 MHz) together need about 6 MHz:
+        /// an Airspy, not an RTL-SDR.
+        static func offered(_ driver: String) -> [Task] {
+            switch driver {
+            case "rtlsdr": [.acars, .vdl2]
+            case "airspy": [.acars, .vdl2, .both]
+            default: []
+            }
+        }
+
+        /// The device's rates, preferred first: the lowest that takes a
+        /// region's channels (some 300 kHz for one service); an Airspy R2
+        /// refuses the Mini's rates, and the other way round.
+        func rates(_ driver: String) -> [UInt32] {
+            switch (driver, self) {
+            case ("rtlsdr", _): [1_050_000, 2_100_000]
+            case ("airspy", .both): [10_000_000, 6_000_000]
+            default: [2_500_000, 3_000_000]
+            }
+        }
+    }
+
+    let task: Task
+    var tuning: SdrDatalinkFeed.Tuning?
+    var messages = 0
+
+    var caption: String {
+        var parts = [task.rawValue]
+        if let tuning {
+            parts.append("\(tuning.channels) channels" + (tuning.leftOut > 0 ? " (\(tuning.leftOut) out of band)" : ""))
+            parts.append(String(format: "%.3g MS/s", Double(tuning.sampleRate) / 1e6))
+        } else {
+            parts.append("opening")
+        }
+        parts.append(messages == 1 ? "1 message" : "\(messages) messages")
+        return parts.joined(separator: " · ")
+    }
+}
+
 extension AppState {
+    /// The device's driver (`rtlsdr`, `airspy`), when plugged in.
+    func driver(of source: LiveSource) -> String? {
+        receiver(for: source)?.sdr?.driver
+    }
+
+    /// Receives datalink on an SDR (not while it receives VORs): a live
+    /// feed, its messages shown with the other live data.
+    func receiveDatalink(_ task: SdrDatalinkReception.Task, on sourceID: UUID) {
+        guard let source = liveSources.first(where: { $0.id == sourceID }) else { return }
+        guard vorReceptions[sourceID] == nil, !isRunning(source) else {
+            reportSdr(source.name, "already receiving; stop it first")
+            return
+        }
+        guard let (uri, driver) = deviceURI(source) else {
+            reportSdr(source.name, "not plugged in, or not an RTL-SDR or Airspy")
+            return
+        }
+        // An RTL-SDR: a high manual gain, as dumpvdl2 users set it, rather
+        // than the tuner's automatic gain.
+        let opened = driver == "rtlsdr" ? uri + (uri.contains("?") ? "&" : "?") + "gain=40" : uri
+        let (onStatus, onBatch) = liveCallbacks(sourceID)
+        let feed = SdrDatalinkFeed(
+            name: source.name, uri: opened, rates: task.rates(driver), services: task.services,
+            country: Locale.current.region?.identifier,
+            onStatus: { [weak self] status in
+                onStatus(status)
+                guard case let .failed(message) = status else { return }
+                // Not reopened by itself: the device is free again.
+                Task { @MainActor in
+                    guard let self, self.datalinkReceptions[sourceID] != nil else { return }
+                    self.reportSdr(source.name, message)
+                    self.stop(source)
+                }
+            },
+            onBatch: onBatch,
+            onTuned: { [weak self] tuning in
+                Task { @MainActor in self?.datalinkReceptions[sourceID]?.tuning = tuning }
+            },
+            onMessages: { [weak self] count in
+                Task { @MainActor in self?.datalinkReceptions[sourceID]?.messages = count }
+            }
+        )
+        datalinkReceptions[sourceID] = SdrDatalinkReception(task: task)
+        run(feed, for: source)
+    }
+
     /// Plugged SDRs, with whether Travel can open them (free, or already
     /// its own; not held by another application).
     var sdrSources: [(source: LiveSource, plugged: Bool)] {
         liveSources.filter(\.isDevice).compactMap { source in
             guard let device = receiver(for: source) else { return nil }
             let holder = device.ownerProcess?.pid
-            return (source, holder == nil || holder == ProcessInfo.processInfo.processIdentifier)
+            let mine = holder == nil || holder == ProcessInfo.processInfo.processIdentifier
+            return (source, mine && datalinkReceptions[source.id] == nil)
         }
     }
 
@@ -110,7 +215,7 @@ extension AppState {
         return ("\(driver)://\(index)", driver)
     }
 
-    private func reportSdr(_ name: String, _ message: String) {
+    func reportSdr(_ name: String, _ message: String) {
         endActivity(beginActivity(name), error: "\(name): \(message)")
     }
 
@@ -122,6 +227,10 @@ extension AppState {
               let source = liveSources.first(where: { $0.id == sourceID }) else { return }
         guard let (uri, driver) = deviceURI(source) else {
             reportSdr(source.name, "not plugged in, or not an RTL-SDR or Airspy")
+            return
+        }
+        guard datalinkReceptions[sourceID] == nil else {
+            reportSdr(source.name, "receiving datalink; stop it first")
             return
         }
         if var reception = vorReceptions[sourceID] {

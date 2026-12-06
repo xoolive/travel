@@ -44,6 +44,29 @@ struct LiveRow: View {
                     SdrPanel(state: state, sourceID: source.id)
                 }
             }
+            if source.isDevice, state.datalinkReceptions[source.id] != nil {
+                Button {
+                    state.stop(source)
+                } label: {
+                    Image(systemName: "stop.fill")
+                        .frame(width: 18, height: 18)
+                }
+                .buttonStyle(.borderless)
+                .help("Stop receiving datalink")
+                .padding(.trailing, SidebarHeader<EmptyView>.trailingInset)
+            } else if source.isDevice, state.vorReceptions[source.id] == nil, !tasks.isEmpty, isFree {
+                Menu {
+                    receiveMenu
+                } label: {
+                    Image(systemName: "play.fill")
+                        .frame(width: 18, height: 18)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Receive datalink (VORs: from a VOR's card)")
+                .padding(.trailing, SidebarHeader<EmptyView>.trailingInset)
+            }
             if source.isDevice, let task = state.vorReceptions[source.id] {
                 Button {
                     state.stopReception(source.id)
@@ -74,6 +97,11 @@ struct LiveRow: View {
                 Button(running ? "Stop" : "Start") { state.toggle(source) }
             }
             if source.isDevice {
+                if state.datalinkReceptions[source.id] != nil {
+                    Button("Stop Receiving") { state.stop(source) }
+                } else if state.vorReceptions[source.id] == nil, !tasks.isEmpty, isFree {
+                    Menu("Receive") { receiveMenu }
+                }
                 if state.vorReceptions[source.id] != nil {
                     Button("Stop Receiving") { state.stopReception(source.id) }
                 } else if let owner = state.receiver(for: source)?.ownerProcess,
@@ -92,6 +120,24 @@ struct LiveRow: View {
         }
     }
 
+    /// What the device can receive, when Travel can open it.
+    private var tasks: [SdrDatalinkReception.Task] {
+        state.driver(of: source).map(SdrDatalinkReception.Task.offered) ?? []
+    }
+
+    private var isFree: Bool {
+        guard let pid = state.receiver(for: source)?.ownerProcess?.pid else { return true }
+        return pid == ProcessInfo.processInfo.processIdentifier
+    }
+
+    @ViewBuilder private var receiveMenu: some View {
+        ForEach(tasks) { task in
+            Button(task.rawValue) { state.receiveDatalink(task, on: source.id) }
+        }
+        Divider()
+        Text("VORs: from a VOR's card")
+    }
+
     private var help: String {
         if source.service == .airframes { return "Airframes.io websocket, decoded by datalink · token in the keychain" }
         guard let device = source.device else { return "Redis \(source.address) · \(source.channels)" }
@@ -105,6 +151,10 @@ struct LiveRow: View {
         if source.isDevice {
             guard let receiver = state.receiver(for: source) else { return .gray }
             if state.vorReceptions[source.id] != nil { return .green }
+            if state.datalinkReceptions[source.id] != nil {
+                if case .failed = state.status(of: source) { return .red }
+                return .green
+            }
             return receiver.owner == nil ? .blue : .orange
         }
         switch state.status(of: source) {
@@ -118,6 +168,10 @@ struct LiveRow: View {
     private var caption: String {
         if source.isDevice {
             guard let receiver = state.receiver(for: source) else { return "Unplugged" }
+            if let reception = state.datalinkReceptions[source.id] {
+                if case let .failed(message) = state.status(of: source) { return message }
+                return reception.caption
+            }
             if let reception = state.vorReceptions[source.id] {
                 let vors = reception.vors.map { String(format: "%.2f", $0) }.joined(separator: ", ")
                 return String(format: "VOR %@ · %.3g MS/s", vors.isEmpty ? "starting" : vors, Double(reception.sampleRate) / 1e6)
@@ -126,7 +180,7 @@ struct LiveRow: View {
                 return owner.pid == ProcessInfo.processInfo.processIdentifier ? "Opening…" : "In use by \(owner.name)"
             }
             if let owner = receiver.owner { return "In use by \(owner)" }
-            return "Free · a VOR's card receives with it"
+            return "Free"
         }
         switch state.status(of: source) {
         case .off: return source.address

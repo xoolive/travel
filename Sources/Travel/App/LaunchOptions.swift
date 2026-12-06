@@ -175,6 +175,21 @@ extension ContentView {
                 print("--vor-live: no VOR \(ident) or no SDR plugged in")
             }
         }
+        // --datalink-live acars|vdl2|both: receive datalink on the first SDR
+        // plugged in, as its row's Receive menu does.
+        if let i = options.firstIndex(of: "--datalink-live"), i + 1 < options.count {
+            let task: SdrDatalinkReception.Task? = switch options[i + 1].lowercased() {
+            case "acars": .acars
+            case "vdl2": .vdl2
+            case "both": .both
+            default: nil
+            }
+            if let task, let sdr = state.sdrSources.first(where: \.plugged) {
+                state.receiveDatalink(task, on: sdr.source.id)
+            } else {
+                print("--datalink-live: acars, vdl2 or both, and an SDR plugged in")
+            }
+        }
         // --vor-receive FILE MHz[,MHz…]: decode VORs from a recording through
         // the linked voracious receiver, printing the radials.
         if let i = options.firstIndex(of: "--vor-receive"), i + 2 < options.count {

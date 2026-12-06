@@ -505,6 +505,8 @@ final class AppState {
 
     /// VOR receptions running on SDRs, by live source.
     var vorReceptions: [UUID: SdrVorReception] = [:]
+    /// Datalink received on SDRs, by live source (their feed in `feeds`).
+    var datalinkReceptions: [UUID: SdrDatalinkReception] = [:]
     /// Their waterfalls, while a panel shows one.
     @ObservationIgnored var waterfalls: [UUID: Waterfall] = [:]
 
@@ -1564,6 +1566,29 @@ final class AppState {
         // Receivers are not connected to a decoder yet.
         guard feeds[source.id] == nil, !source.isDevice else { return }
         let id = source.id
+        let (onStatus, onBatch) = liveCallbacks(id)
+        let feed: LiveFeeding
+        switch source.service {
+        case .airframes:
+            let airframes = AirframesFeed(source: source, onStatus: onStatus, onBatch: onBatch)
+            airframes.center = followedPosition()
+            feed = airframes
+        case nil:
+            feed = LiveFeed(source: source, onStatus: onStatus, onBatch: onBatch)
+        }
+        run(feed, for: source)
+    }
+
+    /// A feed started for a source: its status shown, the live view too.
+    func run(_ feed: LiveFeeding, for source: LiveSource) {
+        feeds[source.id] = feed
+        liveStatus[source.id] = .connecting
+        feed.start()
+        if !isLive { selection = [Self.tag(source)] }
+    }
+
+    /// What a feed calls: its status, and batches merged into the live data.
+    func liveCallbacks(_ id: UUID) -> (@Sendable (LiveFeed.Status) -> Void, @Sendable ([Series]) -> Void) {
         let onStatus: @Sendable (LiveFeed.Status) -> Void = { [weak self] status in
                 Task { @MainActor in
                     guard let self, self.feeds[id] != nil else { return }
@@ -1585,25 +1610,14 @@ final class AppState {
                     }
                 }
             }
-        let feed: LiveFeeding
-        switch source.service {
-        case .airframes:
-            let airframes = AirframesFeed(source: source, onStatus: onStatus, onBatch: onBatch)
-            airframes.center = followedPosition()
-            feed = airframes
-        case nil:
-            feed = LiveFeed(source: source, onStatus: onStatus, onBatch: onBatch)
-        }
-        feeds[id] = feed
-        liveStatus[id] = .connecting
-        feed.start()
-        if !isLive { selection = [Self.tag(source)] }
+        return (onStatus, onBatch)
     }
 
     func stop(_ source: LiveSource) {
         feeds[source.id]?.stop()
         feeds[source.id] = nil
         liveStatus[source.id] = nil
+        datalinkReceptions[source.id] = nil
     }
 
     /// Adds a source, or replaces the one with the same id; a running one restarts.
