@@ -82,7 +82,7 @@ final class Waterfall {
 /// The waterfall with the band's edges, its centre and the VORs received.
 struct WaterfallView: View {
     let waterfall: Waterfall
-    /// VORs received: frequency, identifier.
+    /// Frequencies marked (VORs, datalink channels): MHz, label.
     let vors: [(Double, String)]
 
     var body: some View {

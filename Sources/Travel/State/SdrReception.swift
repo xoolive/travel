@@ -199,6 +199,11 @@ extension AppState {
                 Task { @MainActor in self?.datalinkReceptions[sourceID]?.messages = count }
             }
         )
+        feed.onSpectrum = { [weak self] center, rate, power in
+            Task { @MainActor in self?.waterfalls[sourceID]?.append(centerMhz: center, sampleRate: rate, powerDb: power) }
+        }
+        // Its panel open (channels changed): the waterfall goes on.
+        if waterfalls[sourceID] != nil { feed.showSpectrum(true) }
         datalinkReceptions[sourceID] = SdrDatalinkReception(task: task)
         run(feed, for: source)
         // What is received, positions or not: the table's datalink tab.
@@ -516,6 +521,12 @@ extension AppState {
     /// The band's spectrum for a waterfall, while one is shown: 1024 points,
     /// 10 lines a second.
     func showWaterfall(_ sourceID: UUID) -> Waterfall? {
+        if let feed = datalinkFeed(sourceID) {
+            let waterfall = waterfalls[sourceID] ?? Waterfall()
+            waterfalls[sourceID] = waterfall
+            feed.showSpectrum(true)
+            return waterfall
+        }
         guard let reception = vorReceptions[sourceID],
               let receiver = decoders[reception.url.path] as? Receiver else { return nil }
         let waterfall = waterfalls[sourceID] ?? Waterfall()
@@ -526,6 +537,7 @@ extension AppState {
 
     func hideWaterfall(_ sourceID: UUID) {
         waterfalls[sourceID] = nil
+        datalinkFeed(sourceID)?.showSpectrum(false)
         guard let reception = vorReceptions[sourceID],
               let receiver = decoders[reception.url.path] as? Receiver else { return }
         Task.detached { try? receiver.stopSpectrum() }

@@ -7,6 +7,7 @@ import VoraciousFFI
 struct DatalinkPanel: View {
     @Bindable var state: AppState
     let sourceID: UUID
+    @State private var waterfall: Waterfall?
 
     var body: some View {
         if let source = state.liveSources.first(where: { $0.id == sourceID }),
@@ -14,6 +15,15 @@ struct DatalinkPanel: View {
             content(source, driver)
                 .padding(14)
                 .frame(width: 340)
+                .onAppear { waterfall = state.showWaterfall(sourceID) }
+                // Started after the panel opened.
+                .onChange(of: state.datalinkReceptions[sourceID] != nil) { _, running in
+                    if running, waterfall == nil { waterfall = state.showWaterfall(sourceID) }
+                }
+                .onDisappear {
+                    state.hideWaterfall(sourceID)
+                    waterfall = nil
+                }
         } else {
             Text("Unplugged").padding(14)
         }
@@ -24,6 +34,14 @@ struct DatalinkPanel: View {
         let region = state.datalinkRegion(settings)
         VStack(alignment: .leading, spacing: 12) {
             Text("Datalink on \(source.name)").font(.headline)
+            if let waterfall, state.datalinkReceptions[sourceID] != nil {
+                // The channels received, marked by their kHz.
+                let marks = state.datalinkChannels(state.datalinkReceptions[sourceID]!.task.services, settings)
+                    .map { channel in
+                        (Double(channel.frequencyHz) / 1e6, String(format: "%03d", channel.frequencyHz / 1000 % 1000))
+                    }
+                WaterfallView(waterfall: waterfall, vors: marks)
+            }
             Picker("Region", selection: Binding(
                 get: { region },
                 set: { picked in

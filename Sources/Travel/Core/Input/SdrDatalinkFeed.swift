@@ -29,6 +29,8 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
     private let onBatch: @Sendable ([Series]) -> Void
     private let onTuned: @Sendable (Tuning) -> Void
     private let onMessages: @Sendable (Int) -> Void
+    /// The band's spectrum (centre MHz, rate, power dB), while asked for.
+    var onSpectrum: (@Sendable (Double, UInt32, [Float]) -> Void)?
 
     // Touched only on `queue`.
     private var stopped = false
@@ -38,6 +40,8 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
     private var recording: (day: String, handle: FileHandle)?
     private var messages = 0
     private var reported = 0
+    /// Lines per second asked for (a waterfall shown), kept across opening.
+    private var spectrum: Bool = false
 
     /// `rates`: the device's, in order of preference.
     init(
@@ -96,6 +100,7 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
             do {
                 let receiver = try DatalinkReceiver.start(settings: settings, listener: Listener(feed: self))
                 if gain != .auto { try? receiver.setGain(gain: gain) }
+                if spectrum { try? receiver.startSpectrum(size: 1024, linesPerSecond: 10) }
                 self.receiver = receiver
                 onTuned(Tuning(sampleRate: rate, centerHz: plan.centerHz, channels: plan.channels.count,
                                leftOut: plan.leftOut.count))
@@ -106,6 +111,17 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
             }
         }
         onStatus(.failed(failure))
+    }
+
+    /// The band's spectrum through `onSpectrum`, for a waterfall shown.
+    func showSpectrum(_ shown: Bool) {
+        queue.async { [self] in
+            spectrum = shown
+            guard let receiver else { return }
+            DispatchQueue.global().async {
+                if shown { try? receiver.startSpectrum(size: 1024, linesPerSecond: 10) } else { try? receiver.stopSpectrum() }
+            }
+        }
     }
 
     /// Applied without interrupting the samples.
@@ -181,7 +197,9 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
 
         func onMessage(json: String) { feed?.message(json) }
         func onError(message: String) { lastError = message }
-        func onSpectrum(centerMhz: Double, sampleRate: UInt32, powerDb: [Float]) {}
+        func onSpectrum(centerMhz: Double, sampleRate: UInt32, powerDb: [Float]) {
+            feed?.onSpectrum?(centerMhz, sampleRate, powerDb)
+        }
         func onStopped() { feed?.ended(lastError ?? "the receiver stopped (unplugged?)") }
     }
 }
