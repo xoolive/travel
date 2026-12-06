@@ -930,6 +930,20 @@ final class AppState {
 
     /// Own flights departing within this many seconds get their plan fetched.
     static let upcomingHorizon = 24 * 3600.0
+    /// A flight's plan is fetched automatically at most this often, across
+    /// launches; asked for by hand, whenever.
+    static let upcomingInterval = 3600.0
+
+    /// The last attempt at a flight's plan, kept across launches: what it
+    /// gave is shown again until the next one.
+    struct PlanAttempt: Codable {
+        var date: Date
+        /// The plan's file, when one came.
+        var path: String?
+        /// `notFound`, `indexesNotReady`, `failed`; nil when loaded.
+        var outcome: String?
+        var message: String?
+    }
 
     /// Where the B2B plan of one own flight stands.
     struct PlanStatus: Equatable {
@@ -952,7 +966,38 @@ final class AppState {
     /// By `OwnFlight.id`.
     private(set) var planStatus: [String: PlanStatus] = [:]
     @ObservationIgnored private var upcomingTask: Task<Void, Never>?
-    @ObservationIgnored private var upcomingAttempt: [String: Date] = [:]
+    @ObservationIgnored private var upcomingAttempt: [String: PlanAttempt] = {
+        guard let data = UserDefaults.standard.data(forKey: AppState.planAttemptsKey),
+              let attempts = try? JSONDecoder().decode([String: PlanAttempt].self, from: data) else { return [:] }
+        // Flights long gone are forgotten.
+        return attempts.filter { Date().timeIntervalSince($0.value.date) < 3 * 86_400 }
+    }()
+    private static let planAttemptsKey = "upcomingPlanAttempts"
+
+    private func recordAttempt(_ flight: OwnFlight, _ attempt: PlanAttempt) {
+        upcomingAttempt[flight.id] = attempt
+        if let data = try? JSONEncoder().encode(upcomingAttempt) {
+            UserDefaults.standard.set(data, forKey: Self.planAttemptsKey)
+        }
+    }
+
+    /// What the last attempt gave, shown again without asking B2B.
+    private func restore(_ flight: OwnFlight, _ attempt: PlanAttempt) {
+        var status = PlanStatus(phase: .notFound, date: attempt.date)
+        switch attempt.outcome {
+        case nil:
+            guard let path = attempt.path, FileManager.default.fileExists(atPath: path) else { return }
+            let url = URL(fileURLWithPath: path)
+            status.phase = .loaded
+            status.url = url
+            status.plan = FlightPlan.load(url)
+            add([url])
+        case "indexesNotReady": status.phase = .indexesNotReady(attempt.message ?? "")
+        case "failed": status.phase = .failed(attempt.message ?? "")
+        default: break
+        }
+        planStatus[flight.id] = status
+    }
     /// Where the map should look, asked for from the sidebar (a flight's
     /// route); cleared when another dataset is shown.
     private(set) var requestedFocus: MapFocus?
@@ -994,8 +1039,8 @@ final class AppState {
 
     /// Every 15 minutes: re-read Flighty, and for each own flight departing in
     /// the next 24 hours or in the air, fetch its filed plan with
-    /// atmlab (at most every 30 minutes per flight: the plan may change until
-    /// departure) and show it.
+    /// atmlab (at most every hour per flight, even across launches: the
+    /// plan may change until departure) and show it.
     private func startUpcomingPlans() {
         guard ProcessInfo.processInfo.environment["TRAVEL_NO_B2B"] == nil else { return }
         upcomingTask = Task { [weak self] in
@@ -1067,7 +1112,11 @@ final class AppState {
         // and a Travel restarted in flight needs it again).
         let upcoming = flights.filter { $0.departure <= now + Self.upcomingHorizon && $0.arrival >= now }
         for flight in upcoming {
-            if !force, let last = upcomingAttempt[flight.id], Date().timeIntervalSince(last) < 1800 { continue }
+            if !force, let last = upcomingAttempt[flight.id], Date().timeIntervalSince(last.date) < Self.upcomingInterval {
+                // Just launched: what that attempt gave.
+                if planStatus[flight.id] == nil { restore(flight, last) }
+                continue
+            }
             // The first time, saved files do; then download again: the plan
             // changes until departure, and during the flight.
             await fetchPlan(for: flight, refresh: planStatus[flight.id]?.phase == .loaded)
@@ -1112,7 +1161,6 @@ final class AppState {
             planStatus[flight.id] = status
             return
         }
-        upcomingAttempt[flight.id] = Date()
         status.phase = .fetching
         status.date = Date()
         planStatus[flight.id] = status
@@ -1133,13 +1181,21 @@ final class AppState {
             add([url])
         case .indexesNotReady(let message):
             status.phase = .indexesNotReady(message.replacingOccurrences(of: "Indexes not ready: ", with: ""))
-            upcomingAttempt[flight.id] = nil
         case .notFound:
             status.phase = .notFound
         case .failed(let message):
             status.phase = .failed(message)
         }
         planStatus[flight.id] = status
+        // By hand too: the automatic one waits an hour after it.
+        var attempt = PlanAttempt(date: status.date, path: status.url?.path)
+        switch status.phase {
+        case .notFound: attempt.outcome = "notFound"
+        case let .indexesNotReady(message): attempt.outcome = "indexesNotReady"; attempt.message = message
+        case let .failed(message): attempt.outcome = "failed"; attempt.message = message
+        default: break
+        }
+        recordAttempt(flight, attempt)
     }
 
     /// The aircraft flying this flight, when it is among what is shown:
