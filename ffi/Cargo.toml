@@ -1,8 +1,8 @@
 # Travel's Rust libraries in one static library: each binding crate (UniFFI)
 # stays in its repository; linked here together they share one Rust runtime
 # and one copy of their common dependencies. Built by scripts/build-ffi.sh,
-# which takes datalink and desperado next to this repository instead, if
-# they are there.
+# which takes datalink, desperado and uplink1030 next to this repository
+# instead, if they are there.
 [package]
 name = "travel-ffi"
 version = "0.1.0"
@@ -20,6 +20,7 @@ path = "src/bindgen.rs"
 [dependencies]
 datalink-ffi = { git = "https://github.com/xoolive/datalink", tag = "v0.4.0", features = ["sdr"] }
 voracious-ffi = { git = "https://github.com/xoolive/desperado", tag = "v0.6.0" }
+uplink1030-ffi = { git = "https://github.com/xoolive/uplink1030", rev = "ab744df767f3e6371f9d61c0127105de3d4851d2" }
 uniffi = { version = "0.33", features = ["cli"] }
 
 [profile.release]

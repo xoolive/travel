@@ -1,9 +1,11 @@
 import Datalink
 import SwiftUI
+import Uplink1030
 import VoraciousFFI
 
 /// A receiver's datalink settings: the region, the channels of each service,
-/// the gain; kept with the receiver, applied to a reception running.
+/// the gain; kept with the receiver, applied to a reception running. While
+/// it receives 1030 MHz: the band and the gain.
 struct DatalinkPanel: View {
     @Bindable var state: AppState
     let sourceID: UUID
@@ -30,6 +32,40 @@ struct DatalinkPanel: View {
     }
 
     @ViewBuilder private func content(_ source: LiveSource, _ driver: String) -> some View {
+        if let reception = state.datalinkReceptions[sourceID], reception.task == .uplink {
+            uplink(source, driver, reception)
+        } else {
+            datalink(source, driver)
+        }
+    }
+
+    @ViewBuilder private func uplink(_ source: LiveSource, _ driver: String, _ reception: SdrDatalinkReception) -> some View {
+        let settings = source.sdr ?? SdrSettings()
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Uplink on \(source.name)").font(.headline)
+            if let waterfall {
+                WaterfallView(waterfall: waterfall, vors: [(Double(uplinkFrequency()) / 1e6, "")])
+            }
+            Divider()
+            gain(driver, settings)
+            Divider()
+            Text(reception.caption)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            Text("Interrogations go to ~/Documents/data/travel/uplink1030/<year>/<day>_sdr.jsonl, and to the aircraft they address.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private func gain(_ driver: String, _ settings: SdrSettings) -> some View {
+        GainControls(driver: driver, gain: settings.gain ?? SdrDatalinkReception.defaultGain(driver)) { gain in
+            state.updateSdrSettings(sourceID) { $0.gain = gain }
+        }
+    }
+
+    @ViewBuilder private func datalink(_ source: LiveSource, _ driver: String) -> some View {
         let settings = source.sdr ?? SdrSettings()
         let region = state.datalinkRegion(settings)
         VStack(alignment: .leading, spacing: 12) {
@@ -61,9 +97,7 @@ struct DatalinkPanel: View {
             channels("VDL2", .vdl2, settings, region)
 
             Divider()
-            GainControls(driver: driver, gain: settings.gain ?? SdrDatalinkReception.defaultGain(driver)) { gain in
-                state.updateSdrSettings(sourceID) { $0.gain = gain }
-            }
+            gain(driver, settings)
 
             Divider()
             footer(source, driver, settings)
@@ -122,7 +156,7 @@ struct DatalinkPanel: View {
                     .foregroundStyle(.secondary)
             }
         } else {
-            let lines = SdrDatalinkReception.Task.offered(driver).map { task -> String in
+            let lines = SdrDatalinkReception.Task.offered(driver).filter(\.isDatalink).map { task -> String in
                 let channels = state.datalinkChannels(task.services, settings)
                 guard !channels.isEmpty, let rate = SdrDatalinkReception.rates(driver, for: channels).first else {
                     return "\(task.rawValue): no channel"

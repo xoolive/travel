@@ -144,3 +144,23 @@ func temporaryFile(_ name: String, _ text: String) throws -> URL {
         #expect(dataset.entities(at: t + 1000).allSatisfy { $0.id != "484b2a" })
     }
 }
+
+@Suite struct UplinkListingTests {
+    /// One interrogation received on the ground: its address is listed with
+    /// the interrogations (not as a TCAS target) for minutes.
+    @Test @MainActor func aircraftInterrogatedOnceIsListed() {
+        let line = #"{"timestamp":1796562793.4790826,"frame":"00000000780372","uf":"0","rl":false,"aq":false,"icao24":"440170","metadata":[{"rssi":-46.69,"confidence":0.955}]}"#
+        let builder = Builder()
+        var bytes = Array(line.utf8)
+        bytes.withUnsafeBytes { builder.ingest(line: $0) }
+        let dataset = Dataset(name: "Live", isLive: true, database: nil)
+        dataset.merge(builder.take())
+        #expect(dataset.hasUplinks)
+        let t = 1796562793.4790826
+        let later = dataset.entities(at: t + 200).first { $0.id == "440170" }
+        #expect(later?.uplinkCount == 1)
+        #expect(later?.seldomInterrogated == true)
+        #expect(later?.lastUplink?.originLabel == "TCAS")
+        #expect(dataset.entities(at: t + 400).allSatisfy { $0.id != "440170" })
+    }
+}

@@ -52,6 +52,12 @@ final class Dataset {
     /// Ground stations heard, in time order.
     private(set) var stations: [StationReport] = []
     private var index: [String: Int] = [:]
+    /// Where a receiver on the ground is (the Mac, live): a radar heard
+    /// there, with no aircraft placed to tell which of its code's sites it
+    /// is, is taken as the site nearest to it.
+    var receiverPosition: LatLon? {
+        didSet { if receiverPosition != oldValue { interrogatorCache = nil } }
+    }
     private var interrogatorCache: (revision: Int, at: Date, logs: [String: InterrogationLog], interrogators: [String: Interrogator])?
     private var trackCache: TrackCache?
     private var turbulenceCache: (id: String, revision: Int, at: Date, minutes: [TurbulenceMinute])?
@@ -98,6 +104,9 @@ final class Dataset {
     var hasReceivedAircraft: Bool {
         series.contains { $0.kind == .aircraft && !$0.activity.isEmpty && !($0.relayedCount > 0 && $0.positions.isEmpty) }
     }
+
+    var hasDatalink: Bool { series.contains { !$0.datalink.isEmpty } }
+    var hasUplinks: Bool { series.contains { !$0.uplinks.isEmpty } }
 
     func count(of kind: Kind) -> Int {
         series.reduce(0) { $0 + ($1.kind == kind && !$1.activity.isEmpty ? 1 : 0) }
@@ -352,6 +361,29 @@ final class Dataset {
             interrogator.fits[i].consistent = fewUnexplained && interrogator.fits[i].medianDistance <= 350_000
         }
         interrogator.fits.sort { $0.aircraft > $1.aircraft }
+        if interrogator.fits.isEmpty { fitNearReceiver(&interrogator, log: log) }
+    }
+
+    /// No aircraft placed (none heard on 1090 MHz): the code's candidate
+    /// nearest to the receiver, if within sight of it, heard at least twice.
+    private func fitNearReceiver(_ interrogator: inout Interrogator, log: InterrogationLog) {
+        guard let receiver = receiverPosition, log.heard.filter({ $0 }).count >= 2,
+              let nearest = (Radars.sites[interrogator.code] ?? [])
+                  .map({ ($0, Geo.distance($0.position, receiver)) }).min(by: { $0.1 < $1.1 }),
+              nearest.1 <= Interrogator.groundRange else { return }
+        var targets = Set<String>()
+        for i in log.times.indices where log.heard[i] {
+            targets.insert(log.targets[i])
+            interrogator.siteOf[Interrogator.segment(log.targets[i], log.times[i])] = nearest.0.name
+        }
+        var fit = SiteFit(
+            site: nearest.0, aircraft: targets.count,
+            medianDistance: nearest.1, farDistance: nearest.1,
+            period: log.rotationPeriod()
+        )
+        fit.consistent = true
+        fit.nearReceiver = true
+        interrogator.fits = [fit]
     }
 
     /// Sites of `code` whose aircraft it addressed between `start` and `end`.
@@ -707,6 +739,9 @@ final class Dataset {
     /// them, make an aircraft that is never heard a detected target.
     static let interrogatedWindow = 60.0
     static let interrogatedMinimum = 3
+    /// Fewer interrogations still list an aircraft with those received
+    /// (heard on the ground, a few a minute) for this long after the last.
+    static let uplinkTimeout = 300.0
 
     private func entity(of item: Series, at t: Double) -> Entity? {
         received(item, at: t) ?? interrogated(item, at: t)
@@ -725,7 +760,8 @@ final class Dataset {
             guard t - uplinks[k].t <= Self.interrogatedWindow else { break }
             if uplinks[k].origin != .elm { recent += 1 }
         }
-        guard recent >= Self.interrogatedMinimum else { return nil }
+        let seldom = recent < Self.interrogatedMinimum
+        guard !seldom || t - uplinks[upTo - 1].t <= Self.uplinkTimeout else { return nil }
         return Entity(
             id: item.id,
             kind: item.kind,
@@ -737,7 +773,10 @@ final class Dataset {
             count: upTo,
             firstSeen: uplinks[0].t,
             lastSeen: uplinks[upTo - 1].t,
-            interrogatedOnly: true
+            interrogatedOnly: true,
+            uplinkCount: upTo,
+            lastUplink: uplinks[upTo - 1],
+            seldomInterrogated: seldom
         )
     }
 
@@ -778,6 +817,7 @@ final class Dataset {
             }
         }
         guard recentlyHeard || bridging else { return nil }
+        let uplinks = Self.upperBound(item.uplinks.count) { item.uplinks[$0].t <= t }
 
         var values = [Double](repeating: .nan, count: Channel.allCases.count)
         for c in values.indices {
@@ -806,6 +846,8 @@ final class Dataset {
             relayedOnly: item.relayedCount > 0 && item.positions.isEmpty,
             datalinkCount: messages,
             lastDatalink: messages > 0 ? item.datalink[messages - 1] : nil,
+            uplinkCount: uplinks,
+            lastUplink: uplinks > 0 ? item.uplinks[uplinks - 1] : nil,
             externalPosition: after > 0 && positions[after - 1].external,
             externalDelay: item.externalDelay
         )

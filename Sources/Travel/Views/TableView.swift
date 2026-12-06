@@ -1,8 +1,9 @@
 import SwiftUI
 
 /// The table's tabs: aircraft heard here, aircraft with datalink messages
-/// (received or relayed by Airframes.io), ships.
-enum TableTab: Hashable { case aircraft, datalink, ships }
+/// (received or relayed by Airframes.io), aircraft interrogated on 1030 MHz,
+/// ships.
+enum TableTab: Hashable { case aircraft, datalink, uplink, ships }
 
 private typealias Column = TableColumn<Entity, KeyPathComparator<Entity>, Text, Text>
 
@@ -29,16 +30,17 @@ struct EntityTable: View {
     /// Busiest targets first.
     @State private var order = [KeyPathComparator(\Entity.count, order: .reverse)]
     @State private var search = ""
-    /// Also list aircraft only interrogated (TCAS targets), never heard.
-    @AppStorage("tableShowsInterrogated") private var showsInterrogated = false
 
     private var rows: [Entity] {
         state.panelEntities
             .filter { entity in
                 switch state.tableTab {
-                case .aircraft: entity.kind == .aircraft && !entity.relayedOnly && (showsInterrogated || !entity.interrogatedOnly)
+                // Aircraft only interrogated, never heard: the uplink tab.
+                case .aircraft: entity.kind == .aircraft && !entity.relayedOnly && !entity.interrogatedOnly
                 // The user's own flight always, even before its first message.
                 case .datalink: entity.kind == .aircraft && !entity.interrogatedOnly && (entity.datalinkCount > 0 || entity.id == state.mineID)
+                // Every address interrogated, heard or not.
+                case .uplink: entity.kind == .aircraft && entity.uplinkCount > 0
                 case .ships: entity.kind == .ship
                 }
             }
@@ -56,6 +58,7 @@ struct EntityTable: View {
                 Picker("Kind", selection: $state.tableTab) {
                     Text("Aircraft").tag(TableTab.aircraft)
                     Text("Datalink").tag(TableTab.datalink)
+                    Text("Uplink").tag(TableTab.uplink)
                     Text("Ships").tag(TableTab.ships)
                 }
                 .pickerStyle(.segmented)
@@ -65,11 +68,6 @@ struct EntityTable: View {
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
                 Spacer()
-                if state.tableTab == .aircraft {
-                    Toggle("TCAS targets", isOn: $showsInterrogated)
-                        .toggleStyle(.checkbox)
-                        .help("Also list aircraft only interrogated on 1030 MHz (by our TCAS or a radar), never heard: no position")
-                }
                 TextField("Filter", text: $search)
                     .textFieldStyle(.roundedBorder)
                     .frame(width: 200)
@@ -88,6 +86,11 @@ struct EntityTable: View {
                     datalinkColumns
                     datalinkMessages
                 }
+            case .uplink:
+                Table(rows, selection: $state.selectedID, sortOrder: $order) {
+                    datalinkColumns
+                    uplinkColumns
+                }
             case .ships:
                 Table(rows, selection: $state.selectedID, sortOrder: $order) {
                     shipColumns
@@ -101,7 +104,12 @@ struct EntityTable: View {
         .frame(height: min(maxHeight, Self.chrome + CGFloat(Self.visibleRows) * Self.rowHeight))
         .onChange(of: state.dataset?.id, initial: true) {
             guard let dataset = state.dataset, !dataset.isLive else { return }
-            state.tableTab = dataset.count(of: .aircraft) == 0 ? .ships : dataset.hasReceivedAircraft ? .aircraft : .datalink
+            // What the recording has: heard aircraft first, then datalink,
+            // interrogations, ships.
+            state.tableTab = dataset.hasReceivedAircraft ? .aircraft
+                : dataset.hasDatalink ? .datalink
+                : dataset.hasUplinks ? .uplink
+                : dataset.count(of: .ship) > 0 ? .ships : .aircraft
         }
     }
 
@@ -180,6 +188,26 @@ struct EntityTable: View {
             .width(min: 120, ideal: 260)
         TableColumn("ago", value: \Entity.datalinkTimeKey) { entity in
             Text(entity.lastDatalink.map { "\(Int(max(0, state.panelTime - $0.t)))s" } ?? "")
+        }
+        .width(min: 40, ideal: 56)
+        TableColumn("lat", value: \Entity.latitudeKey) { Text($0.latitude.map { String(format: "%.2f", $0) } ?? "") }
+            .width(min: 40, ideal: 60)
+        TableColumn("lon", value: \Entity.longitudeKey) { Text($0.longitude.map { String(format: "%.2f", $0) } ?? "") }
+            .width(min: 40, ideal: 66)
+    }
+
+    /// An address seen only in interrogations (no reply heard) may be wrong:
+    /// the uplink's address parity is no checksum.
+    @TableColumnBuilder<Entity, KeyPathComparator<Entity>>
+    private var uplinkColumns: some TableColumnContent<Entity, KeyPathComparator<Entity>> {
+        TableColumn("heard", value: \Entity.heardKey) { Text($0.interrogatedOnly ? "" : "✓") }
+            .width(min: 30, ideal: 40)
+        TableColumn("uplinks", value: \Entity.uplinkCount) { Text("\($0.uplinkCount)") }
+            .width(min: 40, ideal: 56)
+        TableColumn("last interrogation", value: \Entity.uplinkSummaryKey) { Text($0.uplinkSummaryKey) }
+            .width(min: 120, ideal: 200)
+        TableColumn("ago", value: \Entity.uplinkTimeKey) { entity in
+            Text(entity.lastUplink.map { "\(Int(max(0, state.panelTime - $0.t)))s" } ?? "")
         }
         .width(min: 40, ideal: 56)
         TableColumn("lat", value: \Entity.latitudeKey) { Text($0.latitude.map { String(format: "%.2f", $0) } ?? "") }

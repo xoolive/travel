@@ -40,16 +40,26 @@ struct RadarCard: View {
                     Text(fit.period.map { String(format: "%.2f s", $0) } ?? "–")
                         .font(.callout.monospacedDigit())
                     Spacer()
-                    Text(fit.consistent ? "consistent" : "weak")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(fit.consistent ? Color.green : Color.orange)
+                    if fit.nearReceiver {
+                        Text("heard here")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(Color.accentColor)
+                    } else {
+                        Text(fit.consistent ? "consistent" : "weak")
+                            .font(.caption.weight(.medium))
+                            .foregroundStyle(fit.consistent ? Color.green : Color.orange)
+                    }
                 }
-                Text("\(fit.aircraft) of \(fit.located) aircraft, median \(Int(fit.medianDistance / 1000)) km")
+                Text(fit.nearReceiver
+                     ? "The code's candidate nearest to this receiver, \(Int(fit.medianDistance / 1000)) km away; heard interrogating \(fit.aircraft) aircraft (none placed to check it)"
+                     : "\(fit.aircraft) of \(fit.located) aircraft, median \(Int(fit.medianDistance / 1000)) km")
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Divider()
-            Text(radar.heard ? "Interrogating \(aircraft) aircraft now, in teal" : "Not heard in the last 2 minutes")
+            Text(radar.fits.allSatisfy(\.nearReceiver) ? "Heard within the last 30 minutes"
+                 : radar.heard ? "Interrogating \(aircraft) aircraft now, in teal" : "Not heard in the last 2 minutes")
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }

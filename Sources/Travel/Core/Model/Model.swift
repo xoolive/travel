@@ -302,6 +302,12 @@ struct Entity: Identifiable, Sendable, Equatable {
     /// Datalink messages so far (received or relayed), and the latest one.
     var datalinkCount = 0
     var lastDatalink: DatalinkMessage?
+    /// Interrogations addressed to it so far (1030 MHz), and the latest one.
+    var uplinkCount = 0
+    var lastUplink: Uplink?
+    /// Interrogated, but too seldom to count as a TCAS target (its address
+    /// may be wrong): listed only with the interrogations received.
+    var seldomInterrogated = false
     /// The position comes from another source (Flightradar24), not the recording.
     var externalPosition = false
     /// Seconds taken off that source's times (`Series.externalDelay`).
@@ -332,6 +338,9 @@ extension Entity {
     var datalinkDirectionKey: String { lastDatalink.map { $0.fromAircraft ? "↓" : "↑" } ?? "" }
     var datalinkSummaryKey: String { lastDatalink?.summary ?? "" }
     var datalinkTimeKey: Double { lastDatalink?.t ?? -.infinity }
+    var uplinkSummaryKey: String { lastUplink.map { "\($0.originLabel) · \($0.requestLabel)" } ?? "" }
+    var uplinkTimeKey: Double { lastUplink?.t ?? -.infinity }
+    var heardKey: Int { interrogatedOnly ? 0 : 1 }
     var squawkKey: String { info.squawk ?? "" }
     var registrationKey: String { info.registration ?? "" }
     var typecodeKey: String { info.typecode ?? "" }

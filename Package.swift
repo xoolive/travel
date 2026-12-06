@@ -10,7 +10,8 @@ let package = Package(
     targets: [
         // The Rust libraries (UniFFI) in one static library, built by
         // scripts/build-ffi.sh from ffi/: datalink's decoding, voracious'
-        // VOR receiver. One Swift module per binding.
+        // VOR receiver, uplink1030's 1030 MHz receiver. One Swift module per
+        // binding.
         .binaryTarget(name: "TravelFFI", path: "Vendor/TravelFFI/TravelFFI.xcframework"),
         .target(
             name: "Datalink",
@@ -33,9 +34,16 @@ let package = Package(
                 .linkedFramework("AudioToolbox"),
             ]
         ),
+        .target(
+            name: "Uplink1030",
+            dependencies: ["TravelFFI"],
+            path: "Vendor/Uplink1030",
+            sources: ["Uplink1030.swift"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         .executableTarget(
             name: "Travel",
-            dependencies: [.product(name: "libzstd", package: "zstd"), "Datalink", "VoraciousFFI"],
+            dependencies: [.product(name: "libzstd", package: "zstd"), "Datalink", "Uplink1030", "VoraciousFFI"],
             path: "Sources/Travel",
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

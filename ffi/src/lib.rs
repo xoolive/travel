@@ -1,4 +1,5 @@
 //! Links every binding into `libtravel_ffi.a`; each keeps its own Swift
-//! module (`Datalink`, `VoraciousFFI`), generated from this library.
+//! module (`Datalink`, `VoraciousFFI`, `Uplink1030`), generated from this library.
 pub use datalink_ffi;
+pub use uplink1030_ffi;
 pub use voracious_ffi;

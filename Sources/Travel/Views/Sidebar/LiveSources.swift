@@ -39,7 +39,7 @@ struct LiveRow: View {
                         .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.borderless)
-                .help(vor ? "Gain, sample rate, VORs and recording" : "Datalink: region, channels, gain")
+                .help(vor ? "Gain, sample rate, VORs and recording" : "Datalink: region, channels, gain; uplink: gain")
                 .padding(.trailing, SidebarHeader<EmptyView>.trailingInset)
                 .popover(isPresented: $showsPanel, arrowEdge: .trailing) {
                     if vor {
@@ -57,7 +57,7 @@ struct LiveRow: View {
                         .frame(width: 18, height: 18)
                 }
                 .buttonStyle(.borderless)
-                .help("Stop receiving datalink")
+                .help("Stop receiving")
                 .padding(.trailing, SidebarHeader<EmptyView>.trailingInset)
             } else if source.isDevice, state.vorReceptions[source.id] == nil, !tasks.isEmpty, isFree {
                 Menu {
@@ -69,7 +69,7 @@ struct LiveRow: View {
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .help("Receive datalink (VORs: from a VOR's card)")
+                .help("Receive datalink or uplink (VORs: from a VOR's card)")
                 .padding(.trailing, SidebarHeader<EmptyView>.trailingInset)
             }
             if source.isDevice, let task = state.vorReceptions[source.id] {
@@ -102,8 +102,11 @@ struct LiveRow: View {
                 Button(running ? "Stop" : "Start") { state.toggle(source) }
             }
             if source.isDevice {
-                if state.datalinkReceptions[source.id] != nil {
+                if let reception = state.datalinkReceptions[source.id] {
                     Button("Stop Receiving") { state.stop(source) }
+                    let what = reception.task.isDatalink ? "Datalink" : "Uplink"
+                    Button("Backfill Today's \(what)") { state.backfillToday(reception.task) }
+                        .help("Reads what was recorded today (\(reception.task.folder)/…_sdr.jsonl) into the live view")
                 } else if state.vorReceptions[source.id] == nil, !tasks.isEmpty, isFree {
                     Menu("Receive") { receiveMenu }
                 }
@@ -141,8 +144,13 @@ struct LiveRow: View {
     }
 
     @ViewBuilder private var receiveMenu: some View {
-        ForEach(tasks) { task in
+        ForEach(tasks.filter(\.isDatalink)) { task in
             Button(task.rawValue) { state.receiveDatalink(task, on: source.id) }
+        }
+        if tasks.contains(.uplink) {
+            Divider()
+            Button(SdrDatalinkReception.Task.uplink.rawValue) { state.receiveDatalink(.uplink, on: source.id) }
+                .help("Radar and TCAS interrogations, at 10 MS/s")
         }
         Divider()
         Text("VORs: from a VOR's card")

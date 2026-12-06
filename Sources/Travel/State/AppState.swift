@@ -374,8 +374,11 @@ final class AppState {
     }
 
     @ObservationIgnored private let locator = Locator()
-    /// Where the Mac is, when Location Services told: a blue dot on the map.
-    private(set) var here: LatLon?
+    /// Where the Mac is, when Location Services told: a blue dot on the map,
+    /// and where live radars are heard from.
+    private(set) var here: LatLon? {
+        didSet { liveDataset.receiverPosition = here }
+    }
     var myPosition: LatLon? { here }
 
     /// What a live source's radius is measured from: the user's aircraft,
@@ -1705,9 +1708,9 @@ final class AppState {
         persistLiveSources()
     }
 
-    /// The datalink feed receiving on a receiver, if any.
-    func datalinkFeed(_ id: UUID) -> SdrDatalinkFeed? {
-        feeds[id] as? SdrDatalinkFeed
+    /// The feed receiving on a receiver (datalink, uplink), if any.
+    func sdrFeed(_ id: UUID) -> SdrFeeding? {
+        feeds[id] as? SdrFeeding
     }
 
     func remove(_ source: LiveSource) {
@@ -1752,6 +1755,7 @@ final class AppState {
     func clearLive() {
         let wasDisplayed = isLive
         liveDataset = Dataset(name: "Live", isLive: true, database: database)
+        liveDataset.receiverPosition = here
         if wasDisplayed {
             selectedID = nil
             show(liveDataset)
@@ -2091,6 +2095,10 @@ final class AppState {
     /// Relayed aircraft shown, and when they were last within the horizon.
     @ObservationIgnored private var horizonShown: [String: Date] = [:]
 
+    /// A radar placed from the receiver on the ground stays shown this long
+    /// after it was last heard.
+    static let groundRadarHold = 1800.0
+
     /// How long after its last interrogation an aircraft counts as
     /// interrogated: two turns of the antenna, at least 15 s.
     private static func window(_ period: Double?) -> Double { max(15, 2 * (period ?? 8)) }
@@ -2103,13 +2111,16 @@ final class AppState {
         }
         let interrogators = dataset.interrogators
         let now = currentTime
-        let active = dataset.activeInterrogators(from: now - 120, to: now)
+        // Heard within 2 minutes; 30 for a radar placed from the receiver
+        // on the ground, which hears it seldom.
+        let active = dataset.activeInterrogators(from: now - Self.groundRadarHold, to: now)
         // One badge per site, listing its codes.
         var bySite: [String: RadarMark] = [:]
         for code in active.sorted() {
             guard let interrogator = interrogators[code] else { continue }
-            for name in dataset.activeSites(of: code, from: now - 120, to: now).sorted() {
-                guard let fit = interrogator.fit(named: name) else { continue }
+            let recent = dataset.activeSites(of: code, from: now - 120, to: now)
+            for name in dataset.activeSites(of: code, from: now - Self.groundRadarHold, to: now).sorted() {
+                guard let fit = interrogator.fit(named: name), fit.nearReceiver || recent.contains(name) else { continue }
                 let rotation = fit.period ?? interrogator.period
                 let window = Self.window(rotation)
                 // Blinks when the selected aircraft belongs to this population.
@@ -2126,7 +2137,8 @@ final class AppState {
                 if !fit.consistent { mark.doubtful.insert(code) }
                 mark.fits.append(RadarCodeFit(
                     code: code, period: rotation, aircraft: fit.aircraft, located: interrogator.located,
-                    medianDistance: fit.medianDistance, consistent: fit.consistent
+                    medianDistance: fit.medianDistance, consistent: fit.consistent,
+                    nearReceiver: fit.nearReceiver
                 ))
                 if blinking, !mark.blinking || mark.period == nil {
                     mark.blinking = true

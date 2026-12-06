@@ -9,16 +9,7 @@ import Foundation
 /// The device's sample rate is the first of the rates given that takes
 /// every channel chosen (else the one taking most), and that the device
 /// accepts.
-final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
-    /// What the device was opened with.
-    struct Tuning: Sendable, Equatable {
-        var sampleRate: UInt32
-        var centerHz: UInt32
-        var channels: Int
-        /// The region's channels outside the band.
-        var leftOut: Int
-    }
-
+final class SdrDatalinkFeed: SdrFeeding, @unchecked Sendable {
     private let name: String
     private let uri: String
     private let rates: [UInt32]
@@ -27,7 +18,7 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
     private let queue = DispatchQueue(label: "travel.sdr-datalink")
     private let onStatus: @Sendable (LiveFeed.Status) -> Void
     private let onBatch: @Sendable ([Series]) -> Void
-    private let onTuned: @Sendable (Tuning) -> Void
+    private let onTuned: @Sendable (SdrTuning) -> Void
     private let onMessages: @Sendable (Int) -> Void
     /// The band's spectrum (centre MHz, rate, power dB), while asked for.
     var onSpectrum: (@Sendable (Double, UInt32, [Float]) -> Void)?
@@ -37,18 +28,19 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
     private var receiver: DatalinkReceiver?
     private let builder = Builder()
     private var timer: DispatchSourceTimer?
-    private var recording: (day: String, handle: FileHandle)?
+    private let recorder = DayRecorder(folder: "vdl2")
     private var messages = 0
     private var reported = 0
     /// Lines per second asked for (a waterfall shown), kept across opening.
     private var spectrum: Bool = false
+    private var backoff = Backoff()
 
     /// `rates`: the device's, in order of preference.
     init(
         name: String, uri: String, rates: [UInt32], channels: [DatalinkChannel], gain: DatalinkGain,
         onStatus: @escaping @Sendable (LiveFeed.Status) -> Void,
         onBatch: @escaping @Sendable ([Series]) -> Void,
-        onTuned: @escaping @Sendable (Tuning) -> Void,
+        onTuned: @escaping @Sendable (SdrTuning) -> Void,
         onMessages: @escaping @Sendable (Int) -> Void
     ) {
         self.name = name
@@ -81,8 +73,7 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
             timer = nil
             let receiver = self.receiver
             self.receiver = nil
-            try? recording?.handle.close()
-            recording = nil
+            recorder.close()
             // Waits for its thread: not on the queue its listener calls.
             if let receiver { DispatchQueue.global().async { receiver.stop() } }
         }
@@ -102,15 +93,36 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
                 if gain != .auto { try? receiver.setGain(gain: gain) }
                 if spectrum { try? receiver.startSpectrum(size: 1024, linesPerSecond: 10) }
                 self.receiver = receiver
-                onTuned(Tuning(sampleRate: rate, centerHz: plan.centerHz, channels: plan.channels.count,
+                onTuned(SdrTuning(sampleRate: rate, centerHz: plan.centerHz, channels: plan.channels.count,
                                leftOut: plan.leftOut.count))
                 onStatus(.connected)
+                settle(receiver)
                 return
             } catch {
                 failure = "\(error)"
             }
         }
-        onStatus(.failed(failure))
+        retry(failure)
+    }
+
+    /// The device failed (unplugged, claimed, a transfer interrupted):
+    /// opened again later, until it works or the feed is stopped.
+    private func retry(_ message: String) {
+        let delay = backoff.next()
+        onStatus(.failed("\(message) · trying again in \(Int(delay)) s"))
+        queue.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, !self.stopped, self.receiver == nil else { return }
+            self.onStatus(.connecting)
+            self.open()
+        }
+    }
+
+    /// Working a while: the next failure is retried after 1 s again.
+    private func settle(_ opened: AnyObject) {
+        queue.asyncAfter(deadline: .now() + Backoff.settle) { [weak self] in
+            guard let self, self.receiver === opened else { return }
+            self.backoff.reset()
+        }
     }
 
     /// The band's spectrum through `onSpectrum`, for a waterfall shown.
@@ -125,10 +137,10 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
     }
 
     /// Applied without interrupting the samples.
-    func setGain(_ gain: DatalinkGain) {
+    func setGain(_ gain: SdrGain) {
         queue.async { [self] in
             guard let receiver else { return }
-            DispatchQueue.global().async { try? receiver.setGain(gain: gain) }
+            DispatchQueue.global().async { try? receiver.setGain(gain: gain.datalink) }
         }
     }
 
@@ -148,45 +160,19 @@ final class SdrDatalinkFeed: LiveFeeding, @unchecked Sendable {
             var bytes = Array(json.utf8)
             bytes.withUnsafeBytes { builder.ingest(line: $0) }
             bytes.append(0x0A)
-            record(Data(bytes))
+            recorder.append(Data(bytes))
         }
     }
 
     fileprivate func ended(_ error: String?) {
         queue.async { [self] in
-            guard !stopped else { return }
-            if let error { onStatus(.failed(error)) }
+            guard !stopped, let lost = receiver else { return }
+            receiver = nil
+            // Its thread has ended: joined off this queue.
+            DispatchQueue.global().async { lost.stop() }
+            retry(error ?? "the receiver stopped")
         }
     }
-
-    /// Appends to the day's file (UTC), opened again when the day changes.
-    private func record(_ line: Data) {
-        let day = Self.dayFormat.string(from: Date())
-        if recording?.day != day {
-            try? recording?.handle.close()
-            recording = nil
-            let folder = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Documents/data/travel/vdl2/\(day.prefix(4))")
-            try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let url = folder.appendingPathComponent("\(day)_sdr.jsonl")
-            if !FileManager.default.fileExists(atPath: url.path) {
-                FileManager.default.createFile(atPath: url.path, contents: nil)
-            }
-            if let handle = try? FileHandle(forWritingTo: url) {
-                _ = try? handle.seekToEnd()
-                recording = (day, handle)
-            }
-        }
-        try? recording?.handle.write(contentsOf: line)
-    }
-
-    private static let dayFormat: DateFormatter = {
-        let format = DateFormatter()
-        format.locale = Locale(identifier: "en_US_POSIX")
-        format.timeZone = TimeZone(identifier: "UTC")
-        format.dateFormat = "yyyyMMdd"
-        return format
-    }()
 
     /// Called from the receiver's thread.
     private final class Listener: DatalinkListener, @unchecked Sendable {

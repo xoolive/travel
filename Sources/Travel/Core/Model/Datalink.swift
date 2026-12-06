@@ -39,6 +39,9 @@ struct RadarCodeFit: Sendable, Equatable {
     var located: Int
     var medianDistance: Double
     var consistent: Bool
+    /// Placed from the receiver on the ground: `medianDistance` is from it,
+    /// `aircraft` those it was heard interrogating.
+    var nearReceiver = false
 }
 
 /// A ground station announcing itself: an ACARS squitter (label SQ), or the

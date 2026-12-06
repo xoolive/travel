@@ -16,6 +16,9 @@ struct SiteFit: Sendable, Equatable {
     /// rests on aircraft at the edge of range, and another radar using the
     /// same code is the likelier source.
     var consistent = false
+    /// Placed from the receiver on the ground (no aircraft placed): heard
+    /// seldom, it stays shown longer.
+    var nearReceiver = false
 }
 
 /// What the data says about one interrogator code, rebuilt as data arrives.
@@ -44,6 +47,9 @@ struct Interrogator: Sendable, Equatable {
 
     /// Mode S coverage, a little beyond 250 NM.
     static let range = 460_000.0
+    /// How far a receiver on the ground hears a radar's interrogations
+    /// (both in sight of each other, the radar on its mast or hill).
+    static let groundRange = 250_000.0
 
     func fit(named name: String) -> SiteFit? { fits.first { $0.site.name == name } }
 }

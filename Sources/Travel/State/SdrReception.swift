@@ -80,13 +80,15 @@ struct SdrVorReception: Equatable {
     }
 }
 
-/// Datalink received on one SDR: VHF ACARS, VDL2, or both (an Airspy).
+/// What one SDR receives as a live feed: VHF ACARS, VDL2, or both (an
+/// Airspy), or 1030 MHz interrogations (an Airspy, at 10 MS/s).
 struct SdrDatalinkReception: Equatable {
     /// What a device can be asked for.
     enum Task: String, CaseIterable, Identifiable {
         case acars = "VHF ACARS"
         case vdl2 = "VDL2"
         case both = "VHF ACARS + VDL2"
+        case uplink = "Uplink 1030 MHz"
 
         var id: String { rawValue }
 
@@ -95,15 +97,21 @@ struct SdrDatalinkReception: Equatable {
             case .acars: [.acars]
             case .vdl2: [.vdl2]
             case .both: [.acars, .vdl2]
+            case .uplink: []
             }
         }
 
-        /// ACARS (131 MHz) and VDL2 (136 MHz) together need about 6 MHz:
-        /// an Airspy, not an RTL-SDR.
+        var isDatalink: Bool { self != .uplink }
+
+        /// Where its messages are recorded (`~/Documents/data/travel/<folder>`).
+        var folder: String { isDatalink ? "vdl2" : "uplink1030" }
+
+        /// ACARS (131 MHz) and VDL2 (136 MHz) together need about 6 MHz,
+        /// 1030 MHz 8 MS/s: an Airspy, not an RTL-SDR.
         static func offered(_ driver: String) -> [Task] {
             switch driver {
             case "rtlsdr": [.acars, .vdl2]
-            case "airspy": [.acars, .vdl2, .both]
+            case "airspy": [.acars, .vdl2, .both, .uplink]
             default: []
             }
         }
@@ -136,11 +144,18 @@ struct SdrDatalinkReception: Equatable {
     }
 
     let task: Task
-    var tuning: SdrDatalinkFeed.Tuning?
+    var tuning: SdrTuning?
     var messages = 0
 
     var caption: String {
         var parts = [task.rawValue]
+        if task == .uplink {
+            // Short enough for the sidebar row.
+            parts = ["Uplink"]
+            if let tuning { parts.append(String(format: "%.3g MS/s", Double(tuning.sampleRate) / 1e6)) }
+            parts.append(messages == 1 ? "1 interrogation" : "\(messages) interrogations")
+            return parts.joined(separator: " · ")
+        }
         if let tuning {
             parts.append("\(tuning.channels) channels" + (tuning.leftOut > 0 ? " (\(tuning.leftOut) out of band)" : ""))
             parts.append(String(format: "%.3g MS/s", Double(tuning.sampleRate) / 1e6))
@@ -158,8 +173,8 @@ extension AppState {
         receiver(for: source)?.sdr?.driver
     }
 
-    /// Receives datalink on an SDR (not while it receives VORs): a live
-    /// feed, its messages shown with the other live data.
+    /// Receives datalink or 1030 MHz on an SDR (not while it receives
+    /// VORs): a live feed, its messages shown with the other live data.
     func receiveDatalink(_ task: SdrDatalinkReception.Task, on sourceID: UUID) {
         guard let source = liveSources.first(where: { $0.id == sourceID }) else { return }
         guard vorReceptions[sourceID] == nil, !isRunning(source) else {
@@ -171,6 +186,13 @@ extension AppState {
             return
         }
         let settings = source.sdr ?? SdrSettings()
+        if task == .uplink {
+            receiveUplink(source, uri: uri, gain: settings.gain ?? SdrDatalinkReception.defaultGain(driver))
+            // What is received, heard or not: the table's uplink tab.
+            tableTab = .uplink
+            showsTable = true
+            return
+        }
         let channels = datalinkChannels(task.services, settings)
         guard !channels.isEmpty else {
             reportSdr(source.name, "no \(task.rawValue) channel chosen (the receiver's datalink settings)")
@@ -181,16 +203,9 @@ extension AppState {
         let feed = SdrDatalinkFeed(
             name: source.name, uri: uri, rates: SdrDatalinkReception.rates(driver, for: channels),
             channels: channels, gain: gain.datalink,
-            onStatus: { [weak self] status in
-                onStatus(status)
-                guard case let .failed(message) = status else { return }
-                // Not reopened by itself: the device is free again.
-                Task { @MainActor in
-                    guard let self, self.datalinkReceptions[sourceID] != nil else { return }
-                    self.reportSdr(source.name, message)
-                    self.stop(source)
-                }
-            },
+            // Failures are retried by the feed (unplugged, claimed…), shown
+            // on the receiver's row until it works again or is stopped.
+            onStatus: onStatus,
             onBatch: onBatch,
             onTuned: { [weak self] tuning in
                 Task { @MainActor in self?.datalinkReceptions[sourceID]?.tuning = tuning }
@@ -199,6 +214,33 @@ extension AppState {
                 Task { @MainActor in self?.datalinkReceptions[sourceID]?.messages = count }
             }
         )
+        start(feed, task, on: source)
+        // What is received, positions or not: the table's datalink tab.
+        tableTab = .datalink
+        showsTable = true
+    }
+
+    /// 1030 MHz interrogations, shown on the aircraft they address.
+    private func receiveUplink(_ source: LiveSource, uri: String, gain: SdrGain) {
+        let sourceID = source.id
+        let (onStatus, onBatch) = liveCallbacks(sourceID)
+        let feed = SdrUplinkFeed(
+            name: source.name, uri: uri, gain: gain,
+            onStatus: onStatus,
+            onBatch: onBatch,
+            onTuned: { [weak self] tuning in
+                Task { @MainActor in self?.datalinkReceptions[sourceID]?.tuning = tuning }
+            },
+            onMessages: { [weak self] count in
+                Task { @MainActor in self?.datalinkReceptions[sourceID]?.messages = count }
+            }
+        )
+        start(feed, .uplink, on: source)
+    }
+
+    /// Runs an SDR feed, its spectrum going to the device's waterfall.
+    private func start(_ feed: SdrFeeding, _ task: SdrDatalinkReception.Task, on source: LiveSource) {
+        let sourceID = source.id
         feed.onSpectrum = { [weak self] center, rate, power in
             Task { @MainActor in self?.waterfalls[sourceID]?.append(centerMhz: center, sampleRate: rate, powerDb: power) }
         }
@@ -206,9 +248,17 @@ extension AppState {
         if waterfalls[sourceID] != nil { feed.showSpectrum(true) }
         datalinkReceptions[sourceID] = SdrDatalinkReception(task: task)
         run(feed, for: source)
-        // What is received, positions or not: the table's datalink tab.
-        tableTab = .datalink
-        showsTable = true
+    }
+
+    /// Today's recording of what a task receives (every receiver's, UTC
+    /// day), read into the live view; messages already there appear once.
+    func backfillToday(_ task: SdrDatalinkReception.Task) {
+        let url = DayRecorder.url(folder: task.folder)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            reportSdr(task.rawValue, "nothing recorded today")
+            return
+        }
+        backfill([url])
     }
 
     /// The region a receiver's datalink channels are chosen in.
@@ -244,11 +294,12 @@ extension AppState {
         kept.sdr = after
         keep(kept)
         guard let reception = datalinkReceptions[sourceID] else { return }
-        if after.region != before.region || after.acars != before.acars || after.vdl2 != before.vdl2 {
+        if reception.task.isDatalink,
+           after.region != before.region || after.acars != before.acars || after.vdl2 != before.vdl2 {
             stop(source)
             receiveDatalink(reception.task, on: sourceID)
         } else if after.gain != before.gain, let driver = driver(of: source) {
-            datalinkFeed(sourceID)?.setGain((after.gain ?? SdrDatalinkReception.defaultGain(driver)).datalink)
+            sdrFeed(sourceID)?.setGain(after.gain ?? SdrDatalinkReception.defaultGain(driver))
         }
     }
 
@@ -520,7 +571,7 @@ extension AppState {
     /// The band's spectrum for a waterfall, while one is shown: 1024 points,
     /// 10 lines a second.
     func showWaterfall(_ sourceID: UUID) -> Waterfall? {
-        if let feed = datalinkFeed(sourceID) {
+        if let feed = sdrFeed(sourceID) {
             let waterfall = waterfalls[sourceID] ?? Waterfall()
             waterfalls[sourceID] = waterfall
             feed.showSpectrum(true)
@@ -536,7 +587,7 @@ extension AppState {
 
     func hideWaterfall(_ sourceID: UUID) {
         waterfalls[sourceID] = nil
-        datalinkFeed(sourceID)?.showSpectrum(false)
+        sdrFeed(sourceID)?.showSpectrum(false)
         guard let reception = vorReceptions[sourceID],
               let receiver = decoders[reception.url.path] as? Receiver else { return }
         Task.detached { try? receiver.stopSpectrum() }

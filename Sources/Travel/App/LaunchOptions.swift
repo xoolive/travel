@@ -175,19 +175,23 @@ extension ContentView {
                 print("--vor-live: no VOR \(ident) or no SDR plugged in")
             }
         }
-        // --datalink-live acars|vdl2|both: receive datalink on the first SDR
+        // --datalink-live acars|vdl2|both|uplink: receive on an SDR
         // plugged in, as its row's Receive menu does.
         if let i = options.firstIndex(of: "--datalink-live"), i + 1 < options.count {
             let task: SdrDatalinkReception.Task? = switch options[i + 1].lowercased() {
             case "acars": .acars
             case "vdl2": .vdl2
             case "both": .both
+            case "uplink": .uplink
             default: nil
             }
-            if let task, let sdr = state.sdrSources.first(where: \.plugged) {
+            // The first SDR plugged in that offers it.
+            if let task, let sdr = state.sdrSources.first(where: { sdr in
+                sdr.plugged && state.driver(of: sdr.source).map(SdrDatalinkReception.Task.offered)?.contains(task) == true
+            }) {
                 state.receiveDatalink(task, on: sdr.source.id)
             } else {
-                print("--datalink-live: acars, vdl2 or both, and an SDR plugged in")
+                print("--datalink-live: acars, vdl2, both or uplink, and an SDR plugged in")
             }
         }
         // --vor-receive FILE MHz[,MHz…]: decode VORs from a recording through

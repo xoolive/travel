@@ -1,14 +1,16 @@
 #!/bin/sh
-# Builds Travel's Rust libraries (ffi/: datalink and voracious, at the
+# Builds Travel's Rust libraries (ffi/: datalink, voracious, uplink1030, at the
 # versions ffi/Cargo.toml names) into one static library, and the Swift API
 # of each from its metadata (UniFFI):
 #   Vendor/TravelFFI/TravelFFI.xcframework   the library and the C headers
 #   Vendor/Datalink/Datalink.swift
 #   Vendor/VoraciousFFI/VoraciousFFI.swift
+#   Vendor/Uplink1030/Uplink1030.swift
 # One library, so one Rust runtime and one copy of shared dependencies.
 # Apple silicon; UNIVERSAL=1 adds Intel (GitHub Actions; needs its Rust
 # target). Needs Rust (cargo) and Xcode.
-# Repositories next to this one (or DATALINK=path, DESPERADO=path) are used
+# Repositories next to this one (or DATALINK=path, DESPERADO=path,
+# UPLINK1030=path) are used
 # instead of the pinned versions, to work on them together; =release keeps
 # the pinned version.
 set -e
@@ -29,6 +31,12 @@ if [ "$DESPERADO" != release ] && [ -d "$DESPERADO/crates/voracious-ffi" ]; then
     set -- "$@" --config "patch.'https://github.com/xoolive/desperado'.voracious-ffi.path=\"$DESPERADO/crates/voracious-ffi\"" \
         --config "patch.crates-io.desperado.path=\"$DESPERADO/crates/desperado\""
 fi
+UPLINK1030="${UPLINK1030:-$ROOT/../uplink1030}"
+if [ "$UPLINK1030" != release ] && [ -d "$UPLINK1030/crates/uplink1030-ffi" ]; then
+    UPLINK1030="$(cd "$UPLINK1030" && pwd)"
+    echo "uplink1030 from $UPLINK1030"
+    set -- "$@" --config "patch.'https://github.com/xoolive/uplink1030'.uplink1030-ffi.path=\"$UPLINK1030/crates/uplink1030-ffi\""
+fi
 cd ffi
 
 TARGETS="aarch64-apple-darwin"
@@ -43,8 +51,10 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 lipo -create $LIBS -output "$WORK/libtravel_ffi.a"
 
+# Without the dependencies' metadata: it would not see the local
+# repositories (the patches), and every type is in the library anyway.
 cargo run "$@" -q --release --bin uniffi-bindgen -- \
-    generate --library "target/aarch64-apple-darwin/release/libtravel_ffi.a" \
+    generate --metadata-no-deps --library "target/aarch64-apple-darwin/release/libtravel_ffi.a" \
     --language swift --out-dir "$WORK/generated"
 mkdir -p "$WORK/headers"
 cp "$WORK"/generated/*FFI.h "$WORK/headers/"
@@ -52,9 +62,10 @@ cp "$WORK"/generated/*FFI.h "$WORK/headers/"
 cat "$WORK"/generated/*FFI.modulemap > "$WORK/headers/module.modulemap"
 
 rm -rf "$ROOT/Vendor/TravelFFI" "$ROOT/Vendor/Datalink/DatalinkFFI.xcframework"
-mkdir -p "$ROOT/Vendor/TravelFFI" "$ROOT/Vendor/Datalink" "$ROOT/Vendor/VoraciousFFI"
+mkdir -p "$ROOT/Vendor/TravelFFI" "$ROOT/Vendor/Datalink" "$ROOT/Vendor/VoraciousFFI" "$ROOT/Vendor/Uplink1030"
 xcodebuild -create-xcframework -library "$WORK/libtravel_ffi.a" -headers "$WORK/headers" \
     -output "$ROOT/Vendor/TravelFFI/TravelFFI.xcframework" >/dev/null
 cp "$WORK/generated/datalink_ffi.swift" "$ROOT/Vendor/Datalink/Datalink.swift"
 cp "$WORK/generated/voracious_ffi.swift" "$ROOT/Vendor/VoraciousFFI/VoraciousFFI.swift"
+cp "$WORK/generated/uplink1030_ffi.swift" "$ROOT/Vendor/Uplink1030/Uplink1030.swift"
 echo "$ROOT/Vendor/TravelFFI/TravelFFI.xcframework"
