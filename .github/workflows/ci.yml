@@ -38,6 +38,9 @@ jobs:
           key: spm-${{ runner.os }}-${{ hashFiles('Package.resolved') }}
           restore-keys: spm-${{ runner.os }}-
 
+      - name: Install DuckDB (trip trajectories cache)
+        run: brew install duckdb
+
       - name: Build the Rust libraries (datalink, voracious)
         run: scripts/build-ffi.sh
 
