@@ -256,6 +256,30 @@ struct RecordingCard: View {
     let group: RecordingGroup
 
     private var ids: Set<String> { Set(group.items.map(\.id)) }
+
+    private func badge(_ provenance: Provenance, _ items: [SourceItem]) -> some View {
+        let on = !shown.isEmpty && items.allSatisfy { shown.contains($0.id) }
+        let state = on ? " (shown; click to hide)" : " (click to show)"
+        let files = items.map(\.url.lastPathComponent).joined(separator: "\n")
+        return Button {
+            self.state.toggle(items, in: group)
+        } label: {
+            SourceBadge(provenance: provenance, on: on)
+        }
+        .buttonStyle(.plain)
+        .help(provenance.help + state + "\n" + files)
+    }
+
+    private var planBadge: some View {
+        let on = !Set(group.plans).isSubset(of: state.hiddenPlans)
+        return Button {
+            state.togglePlans(of: group)
+        } label: {
+            SourceBadge(provenance: .plan, on: on)
+        }
+        .buttonStyle(.plain)
+        .help(Provenance.plan.help + (on ? " (on the map; click to hide)" : " (click to draw it)"))
+    }
     private var shown: Set<String> { state.selection.intersection(ids) }
 
     var body: some View {
@@ -278,27 +302,10 @@ struct RecordingCard: View {
             }
             FlowLayout {
                 ForEach(group.provenances, id: \.provenance) { source in
-                    let on = !shown.isEmpty && source.items.allSatisfy { shown.contains($0.id) }
-                    Button {
-                        state.toggle(source.items, in: group)
-                    } label: {
-                        SourceBadge(provenance: source.provenance, on: on)
-                    }
-                    .buttonStyle(.plain)
-                    .help(source.provenance.help + (on ? " (shown; click to hide)" : " (click to show)") + "\n"
-                          + source.items.map(\.url.lastPathComponent).joined(separator: "\n"))
+                    badge(source.provenance, source.items)
                 }
                 // The trip's flight plan: drawn on the map or not.
-                if !group.plans.isEmpty {
-                    let on = !Set(group.plans).isSubset(of: state.hiddenPlans)
-                    Button {
-                        state.togglePlans(of: group)
-                    } label: {
-                        SourceBadge(provenance: .plan, on: on)
-                    }
-                    .buttonStyle(.plain)
-                    .help(Provenance.plan.help + (on ? " (on the map; click to hide)" : " (click to draw it)"))
-                }
+                if !group.plans.isEmpty { planBadge }
             }
         }
         .padding(.vertical, 4)
