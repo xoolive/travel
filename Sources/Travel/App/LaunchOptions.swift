@@ -50,7 +50,7 @@ extension ContentView {
         }
         if !backfill.isEmpty { state.backfill(backfill) }
         if options.contains("--table") { state.showsTable = true }
-        // As Go ▸ Go to… (⇧⌘G) with this text: the first match.
+        // As Go ▸ Go to… (⌘G) with this text: the first match.
         if let i = options.firstIndex(of: "--goto"), i + 1 < options.count,
            let airport = Airports.search(options[i + 1], limit: 1).first {
             try? await Task.sleep(for: .seconds(1))

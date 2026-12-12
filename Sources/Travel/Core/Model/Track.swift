@@ -22,6 +22,10 @@ struct TrackSegment: Sendable, Equatable {
     var mark: Mark?
     /// From another source (Flightradar24), where the recording has nothing.
     var isExternal = false
+    /// The other source's track where it disagrees with the recording:
+    /// drawn as its gap fillers, emphasized with the recording's stretch
+    /// of the same time when either is hovered.
+    var isAlternate = false
 }
 
 /// An event placed on the selected aircraft's track.

@@ -87,24 +87,8 @@ struct SourceList: View {
                 SidebarHeader(title: "Recordings", expanded: $recordingsExpanded) { EmptyView() }
             
                 if recordingsExpanded {
-                ForEach(state.sources) { item in
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(item.title)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if !item.subtitle.isEmpty {
-                            Text(item.subtitle)
-                                .font(.caption.monospacedDigit())
-                                .foregroundStyle(.secondary)
-                        }
-                    }
-                    .help(item.url.path)
-                    .tag(item.id)
-                    .contextMenu {
-                        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([item.url]) }
-                        let count = state.selection.contains(item.id) ? state.selection.count : 1
-                        Button(count > 1 ? "Remove \(count) Recordings" : "Remove") { state.remove(item) }
-                    }
+                ForEach(state.recordingGroups) { group in
+                    RecordingCard(state: state, group: group)
                 }
                 // Radials decoded by voracious: shown on the map together,
                 // one card at a time.
@@ -261,5 +245,72 @@ struct VorSessionRow: View {
         parts.append("\(session.valid.count)/\(session.observations.count) radials")
         if session.navaid != nil, !session.confirmed { parts.append("not confirmed") }
         return parts.joined(separator: " · ")
+    }
+}
+
+/// The recordings of one trip: its flight, route and day as in History,
+/// and a badge per source that switches it on or off. Clicking the card
+/// shows the trip.
+struct RecordingCard: View {
+    @Bindable var state: AppState
+    let group: RecordingGroup
+
+    private var ids: Set<String> { Set(group.items.map(\.id)) }
+    private var shown: Set<String> { state.selection.intersection(ids) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 6) {
+                if !group.title.isEmpty {
+                    Text(group.title).fontWeight(.medium).lineLimit(1)
+                }
+                if let route = group.route {
+                    Text(route).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                if let date = group.date {
+                    Text(Date(timeIntervalSince1970: date)
+                        .formatted(Date.FormatStyle(timeZone: group.timeZone ?? TimeZone(identifier: "UTC")!)
+                            .day().month(.abbreviated).year()))
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                }
+            }
+            FlowLayout {
+                ForEach(group.provenances, id: \.provenance) { source in
+                    let on = !shown.isEmpty && source.items.allSatisfy { shown.contains($0.id) }
+                    Button {
+                        state.toggle(source.items, in: group)
+                    } label: {
+                        SourceBadge(provenance: source.provenance, on: on)
+                    }
+                    .buttonStyle(.plain)
+                    .help(source.provenance.help + (on ? " (shown; click to hide)" : " (click to show)") + "\n"
+                          + source.items.map(\.url.lastPathComponent).joined(separator: "\n"))
+                }
+                // The trip's flight plan: drawn on the map or not.
+                if !group.plans.isEmpty {
+                    let on = !Set(group.plans).isSubset(of: state.hiddenPlans)
+                    Button {
+                        state.togglePlans(of: group)
+                    } label: {
+                        SourceBadge(provenance: .plan, on: on)
+                    }
+                    .buttonStyle(.plain)
+                    .help(Provenance.plan.help + (on ? " (on the map; click to hide)" : " (click to draw it)"))
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .padding(.horizontal, 6)
+        .background(shown.isEmpty ? Color.clear : Color.accentColor.opacity(0.18),
+                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        .contentShape(Rectangle())
+        .onTapGesture { state.showGroup(group) }
+        .help(group.items.map(\.url.path).joined(separator: "\n"))
+        .contextMenu {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(group.items.map(\.url)) }
+            Button("Remove") { state.remove(group) }
+        }
     }
 }

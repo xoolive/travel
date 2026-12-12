@@ -29,10 +29,20 @@ enum RecordingLoader {
     }
 
     /// Blocking; call off the main thread. `progress` receives 0...1.
-    static func load(_ urls: [URL], progress: @escaping @Sendable (Double) -> Void) throws -> [Series] {
+    /// `fill`: false keeps the other sources' data apart (`combine` fills
+    /// the gaps once the files are together).
+    static func load(_ urls: [URL], fill: Bool = true, progress: @escaping @Sendable (Double) -> Void) throws -> [Series] {
         let pipeline = Pipeline(workers: max(2, ProcessInfo.processInfo.activeProcessorCount))
         // Whatever happens, no block is still being parsed when this returns.
         defer { pipeline.finish() }
+
+        // A Flightradar24 flight saved live (CSV: a position every 2 s, few
+        // values) and downloaded afterwards (JSON: a point every 3 to 30 s,
+        // all values and EMS) is merged: the JSON first, then the CSV's
+        // points at the seconds the JSON does not have.
+        let isJSON: (URL) -> Bool = { Flightradar24.isExport($0) && $0.pathExtension.lowercased() == "json" }
+        let urls = urls.filter(isJSON) + urls.filter { !isJSON($0) }
+        var downloaded: [String: Set<Int>] = [:]
 
         for (fileIndex, url) in urls.enumerated() {
             let name = url.lastPathComponent
@@ -42,7 +52,15 @@ enum RecordingLoader {
             }
 
             if Flightradar24.isExport(url) || Strava.isExport(url) {
-                let messages = Strava.isExport(url) ? try Strava.read(url) : try Flightradar24.read(url).messages
+                var messages = Strava.isExport(url) ? try Strava.read(url) : try Flightradar24.read(url).messages
+                if Flightradar24.isExport(url), let id = Flightradar24.identifier(url)?.lowercased() {
+                    let second: (NSDictionary) -> Int? = { ($0["timestamp"] as? Double).map { Int($0.rounded()) } }
+                    if isJSON(url) {
+                        downloaded[id, default: []].formUnion(messages.compactMap(second))
+                    } else if let seconds = downloaded[id] {
+                        messages.removeAll { second($0).map(seconds.contains) ?? false }
+                    }
+                }
                 pipeline.finish()
                 for message in messages { pipeline.master.ingest(message: message) }
                 report(1)
@@ -71,9 +89,42 @@ enum RecordingLoader {
         guard !series.isEmpty else { throw LoadError.empty }
         for i in series.indices {
             series[i].sortIfNeeded()
-            series[i].fillGaps()
+            if fill { series[i].fillGaps() }
         }
         return series
+    }
+
+    /// Files loaded apart (`fill` false) put together, as `load` would have:
+    /// a series per target, the other sources' points at the same second
+    /// once (a Flightradar24 flight saved live and downloaded afterwards),
+    /// then their gaps filled.
+    static func combine(_ parts: [[Series]]) -> [Series] {
+        var order: [String] = []
+        var byID: [String: Series] = [:]
+        for part in parts {
+            for item in part {
+                if byID[item.id] == nil {
+                    order.append(item.id)
+                    byID[item.id] = item
+                } else {
+                    byID[item.id]!.append(item)
+                }
+            }
+        }
+        return order.map { id in
+            var item = byID[id]!
+            item.sortIfNeeded()
+            if parts.count > 1, !item.external.isEmpty {
+                var seen = Set<Int>()
+                item.external = item.external.filter { seen.insert(Int($0.t.rounded())).inserted }
+                for (c, samples) in item.externalChannels {
+                    var seen = Set<Int>()
+                    item.externalChannels[c] = samples.filter { seen.insert(Int($0.t.rounded())).inserted }
+                }
+            }
+            item.fillGaps()
+            return item
+        }
     }
 
     /// Plain or zstd-compressed text.

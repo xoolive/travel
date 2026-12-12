@@ -13,6 +13,8 @@ final class TargetAnnotation: NSObject, MKAnnotation {
     var summary: HoverCard.Content
     /// Interrogated by the interrogator under the pointer.
     var highlighted = false
+    /// Where the other source (Flightradar24) places it: drawn faded.
+    var isAlternate: Bool { id.hasSuffix(Dataset.alternateSuffix) }
     var iconKey = -1
 
     init(

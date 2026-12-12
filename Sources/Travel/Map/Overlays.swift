@@ -8,6 +8,17 @@ extension GlobeView.Coordinator {
     static let chunkSize = 200
 
     func syncTrack(_ segments: [TrackSegment], on map: MKMapView) {
+        if segments != shownTrack {
+            shownTrack = segments
+            // The recording's points, in time order, when there is something to compare.
+            shownRecorded = segments.contains(where: \.isAlternate)
+                ? segments.filter { !$0.isGap && !$0.isExternal && !$0.isAlternate && $0.mark == nil }
+                    .flatMap(\.points).sorted { $0.timestamp < $1.timestamp }
+                : []
+            if let trackEmphasis { map.removeOverlay(trackEmphasis) }
+            trackEmphasis = nil
+            emphasized = nil
+        }
         var track: [TrackSegment] = []
         for segment in segments {
             guard !segment.isGap, segment.mark == nil, segment.points.count > Self.chunkSize else {
@@ -18,7 +29,8 @@ extension GlobeView.Coordinator {
             while start < segment.points.count - 1 {
                 let end = min(start + Self.chunkSize, segment.points.count - 1)
                 // Chunks share their boundary point, so the line is unbroken.
-                track.append(TrackSegment(points: Array(segment.points[start...end]), isGap: false, isExternal: segment.isExternal))
+                track.append(TrackSegment(points: Array(segment.points[start...end]), isGap: false,
+                                          isExternal: segment.isExternal, isAlternate: segment.isAlternate))
                 start = end
             }
         }
@@ -32,6 +44,7 @@ extension GlobeView.Coordinator {
                 segment.isGap ? 1 : 0,
                 segment.mark == nil ? 0 : (segment.mark == .turbulent ? 2 : 1),
                 segment.isExternal ? 1 : 0,
+                segment.isAlternate ? 1 : 0,
                 strava ? 1 : 0,
             ]
             if i < trackOverlays.count {
@@ -47,6 +60,7 @@ extension GlobeView.Coordinator {
                 : MKPolyline(coordinates: coordinates, count: coordinates.count)
             line.title = segment.isGap ? Self.gapTitle : segment.isExternal ? Self.externalTitle : strava ? Self.stravaTitle : nil
             if let mark = segment.mark { line.title = mark == .turbulent ? Self.turbulentTitle : Self.aboveTitle }
+            if segment.isAlternate { line.title = Self.externalTitle }
             map.addOverlay(line, level: .aboveLabels)
             if i < trackOverlays.count {
                 trackOverlays[i] = (signature, line)
@@ -120,6 +134,10 @@ extension GlobeView.Coordinator {
     static let planTitle = "plan"
     /// Track stretches from another source (Flightradar24).
     static let externalTitle = "track-external"
+    /// Over the track: the hovered stretch's counterpart from the other
+    /// source (dashed when it is the other source's).
+    static let emphasisTitle = "track-emphasis"
+    static let emphasisDashedTitle = "track-emphasis-dashed"
     static let stravaTitle = "track-strava"
 
     /// Filed SIDs and STARs replaced by B2B's.
@@ -344,5 +362,61 @@ extension GlobeView.Coordinator {
             }
             return true
         }
+    }
+}
+
+// MARK: Disagreeing sources
+
+extension GlobeView.Coordinator {
+    /// Hovering a stretch where Flightradar24 and the recording disagree
+    /// draws the other one of the same time, wider and brighter.
+    func hoverAlternate(at point: CGPoint?, on map: MKMapView) {
+        let runs = shownTrack.filter(\.isAlternate)
+        guard let point, !runs.isEmpty, map.bounds.contains(point) else { return emphasize(nil, on: map) }
+        let zoomScale = map.bounds.width / map.visibleMapRect.size.width
+        let reach = Self.historyHoverReach / zoomScale
+        let here = MKMapPoint(map.convert(point, toCoordinateFrom: map))
+        func near(_ points: [TrackPoint]) -> Double {
+            var best = Double.infinity
+            for (a, b) in zip(points, points.dropFirst()) {
+                let pa = MKMapPoint(CLLocationCoordinate2D(latitude: a.latitude, longitude: a.longitude))
+                let pb = MKMapPoint(CLLocationCoordinate2D(latitude: b.latitude, longitude: b.longitude))
+                let dx = pb.x - pa.x, dy = pb.y - pa.y
+                let l2 = dx * dx + dy * dy
+                let f = l2 > 0 ? max(0, min(1, ((here.x - pa.x) * dx + (here.y - pa.y) * dy) / l2)) : 0
+                best = min(best, hypot(here.x - pa.x - f * dx, here.y - pa.y - f * dy))
+            }
+            return best
+        }
+        let recorded = shownRecorded
+        var found: (distance: Double, run: Int, alternate: Bool)?
+        for (i, run) in runs.enumerated() {
+            guard let first = run.points.first, let last = run.points.last else { continue }
+            let mine = recorded.filter { $0.timestamp >= first.timestamp && $0.timestamp <= last.timestamp }
+            for (alternate, points) in [(true, run.points), (false, mine)] {
+                let d = near(points)
+                if d < reach, d < found?.distance ?? .infinity { found = (d, i, alternate) }
+            }
+        }
+        guard let found else { return emphasize(nil, on: map) }
+        let run = runs[found.run]
+        // The other one: hovering Flightradar24 shows the recording's.
+        let points = found.alternate
+            ? recorded.filter { $0.timestamp >= run.points[0].timestamp && $0.timestamp <= run.points.last!.timestamp }
+            : run.points
+        emphasize((points, dashed: !found.alternate, key: "\(found.run) \(found.alternate)"), on: map)
+    }
+
+    private func emphasize(_ wanted: (points: [TrackPoint], dashed: Bool, key: String)?, on map: MKMapView) {
+        guard wanted?.key != emphasized else { return }
+        if let trackEmphasis { map.removeOverlay(trackEmphasis) }
+        trackEmphasis = nil
+        emphasized = wanted?.key
+        guard let wanted, wanted.points.count > 1 else { return }
+        let coordinates = wanted.points.map { CLLocationCoordinate2D(latitude: $0.latitude, longitude: $0.longitude) }
+        let line = MKPolyline(coordinates: coordinates, count: coordinates.count)
+        line.title = wanted.dashed ? Self.emphasisDashedTitle : Self.emphasisTitle
+        trackEmphasis = line
+        map.addOverlay(line, level: .aboveLabels)
     }
 }

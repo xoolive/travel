@@ -23,6 +23,8 @@ enum Channel: Int, CaseIterable, Sendable {
     case heading             // degrees
     case roll                // degrees
     case nacp
+    /// NM from the other source's position (Flightradar24), where both have one.
+    case externalOffset
 }
 
 struct Sample: Sendable, Equatable {
@@ -101,6 +103,13 @@ struct Series: Sendable {
     /// Seconds the other source was late, measured on altitude and taken
     /// off its times (Flightradar24 lags 15 to 25 s); nil when not measured.
     var externalDelay: Double?
+    /// Live: the other source's points up to this time (theirs, before the
+    /// delay) are already decided; they stay in `external` to measure it.
+    var externalDecided = -Double.infinity
+    /// The other source's positions (delay corrected) where the recording
+    /// has its own and they lie more than `disagreement` apart: drifting or
+    /// spoofed ADS-B against Flightradar24's multilateration.
+    var alternate: [Position] = []
     /// Ground stations heard, on the series `Series.groundStations` only.
     var stations: [StationReport] = []
 
@@ -139,12 +148,55 @@ struct Series: Sendable {
         join(&positions, other.positions, \.t)
         for i in channels.indices { join(&channels[i], other.channels[i], \.t) }
         join(&external, other.external, \.t)
+        join(&alternate, other.alternate, \.t)
         for (c, samples) in other.externalChannels { join(&externalChannels[c, default: []], samples, \.t) }
     }
 
     /// Seconds without a recorded position (or value) before another
     /// source's are used.
     static let externalGap = 30.0
+    /// NM between the two sources from which the other's track is drawn.
+    static let disagreement = 2.0
+
+    /// NM from the recorded position at `point.t` (interpolated between
+    /// positions less than a minute apart) to `point`; nil without one.
+    static func offset(of point: Position, from recorded: [Position]) -> Double? {
+        var low = 0, high = recorded.count
+        while low < high {
+            let mid = (low + high) / 2
+            if recorded[mid].t < point.t { low = mid + 1 } else { high = mid }
+        }
+        guard low < recorded.count, low > 0 else { return nil }
+        let a = recorded[low - 1], b = recorded[low]
+        guard b.t - a.t <= 60 else { return nil }
+        let f = b.t > a.t ? (point.t - a.t) / (b.t - a.t) : 0
+        let here = Geo.interpolate(LatLon(latitude: a.latitude, longitude: a.longitude),
+                                   LatLon(latitude: b.latitude, longitude: b.longitude), fraction: f)
+        return Geo.distance(here, LatLon(latitude: point.latitude, longitude: point.longitude)) / 1852
+    }
+
+    /// Compares the other source's points the recording covers with it:
+    /// offsets as a channel, the far ones kept in `alternate`.
+    private mutating func compare(_ covered: [Position], with recorded: [Position]) {
+        var offsets: [Sample] = []
+        var far: [Position] = []
+        for point in covered {
+            guard let offset = Self.offset(of: point, from: recorded) else { continue }
+            offsets.append(Sample(t: point.t, v: offset))
+            if offset > Self.disagreement { far.append(point) }
+        }
+        let c = Channel.externalOffset.rawValue
+        if let first = offsets.first {
+            let ordered = channels[c].last.map { $0.t <= first.t } ?? true
+            channels[c].append(contentsOf: offsets)
+            if !ordered { channels[c].sort { $0.t < $1.t } }
+        }
+        if let first = far.first {
+            let ordered = alternate.last.map { $0.t <= first.t } ?? true
+            alternate.append(contentsOf: far)
+            if !ordered { alternate.sort { $0.t < $1.t } }
+        }
+    }
 
     /// Keeps, from the other source, what falls where the recording has
     /// nothing within `externalGap` seconds: before it, after it, in its
@@ -178,6 +230,7 @@ struct Series: Sendable {
             point.external = true
             return point
         }
+        compare(external.filter { !uncovered($0.t, recorded) }, with: positions)
         if !fill.isEmpty {
             positions.append(contentsOf: fill)
             positions.sort { $0.t < $1.t }
@@ -191,6 +244,51 @@ struct Series: Sendable {
         }
         external = []
         externalChannels = [:]
+    }
+
+    /// Live: as `fillGaps`, for what the other source sent since the last
+    /// call, with the delay measured on everything received so far. A gap
+    /// is judged on received positions only, for the values too (those
+    /// filled earlier would hide the next ones).
+    mutating func fillGapsLive() {
+        let fresh = external.filter { $0.t > externalDecided }
+        let freshChannels = externalChannels.mapValues { $0.filter { $0.t > externalDecided } }
+        guard !fresh.isEmpty || freshChannels.values.contains(where: { !$0.isEmpty }) else { return }
+        externalDecided = max(external.last?.t ?? externalDecided,
+                              freshChannels.values.compactMap { $0.last?.t }.max() ?? externalDecided)
+        if let delay = measureExternalDelay() { externalDelay = delay }
+        let delay = externalDelay ?? 0
+        let recorded = positions.filter { !$0.external }.map(\.t)
+        func uncovered(_ t: Double) -> Bool {
+            var low = 0, high = recorded.count
+            while low < high {
+                let mid = (low + high) / 2
+                if recorded[mid] < t { low = mid + 1 } else { high = mid }
+            }
+            let after = low < recorded.count ? recorded[low] - t : .infinity
+            let before = low > 0 ? t - recorded[low - 1] : .infinity
+            return min(after, before) > Self.externalGap
+        }
+        let shifted = fresh.map { point -> Position in
+            var point = point
+            point.t -= delay
+            point.external = true
+            return point
+        }
+        let fill = shifted.filter { uncovered($0.t) }
+        compare(shifted.filter { !uncovered($0.t) }, with: positions.filter { !$0.external })
+        if !fill.isEmpty {
+            let ordered = positions.last.map { $0.t <= fill[0].t } ?? true
+            positions.append(contentsOf: fill)
+            if !ordered { positions.sort { $0.t < $1.t } }
+        }
+        for (c, samples) in freshChannels {
+            let kept = samples.map { Sample(t: $0.t - delay, v: $0.v) }.filter { uncovered($0.t) }
+            guard !kept.isEmpty else { continue }
+            let ordered = channels[c].last.map { $0.t <= kept[0].t } ?? true
+            channels[c].append(contentsOf: kept)
+            if !ordered { channels[c].sort { $0.t < $1.t } }
+        }
     }
 
     /// Drops messages present twice, once from a recording and once received

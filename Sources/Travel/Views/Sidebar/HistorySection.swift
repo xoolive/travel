@@ -205,9 +205,11 @@ struct HistoryRow: View {
                     if !entry.fromFlighty {
                         Text("not in Flighty").foregroundStyle(.tertiary)
                     }
-                    ForEach(kinds, id: \.kind) { item in
-                        Text(item.kind.rawValue)
-                            .foregroundStyle(item.readable ? Color.secondary : Color.orange)
+                    FlowLayout {
+                        ForEach(kinds, id: \.provenance) { item in
+                            SourceBadge(provenance: item.provenance, readable: item.readable)
+                                .help(item.provenance.help)
+                        }
                     }
                 }
             }
@@ -218,10 +220,10 @@ struct HistoryRow: View {
         .help(help)
     }
 
-    /// Each kind of file once: readable if one of them is.
-    private var kinds: [(kind: History.File.Kind, readable: Bool)] {
-        var seen: [History.File.Kind: Bool] = [:]
-        for file in entry.files { seen[file.kind, default: false] = seen[file.kind, default: false] || file.isReadable }
+    /// Each provenance once: readable if one of its files is.
+    private var kinds: [(provenance: Provenance, readable: Bool)] {
+        var seen: [Provenance: Bool] = [:]
+        for file in entry.files { seen[file.provenance, default: false] = seen[file.provenance, default: false] || file.isReadable }
         return seen.sorted { $0.key.order < $1.key.order }.map { ($0.key, $0.value) }
     }
 

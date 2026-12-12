@@ -158,6 +158,7 @@ struct LiveRow: View {
 
     private var help: String {
         if source.service == .airframes { return "Airframes.io websocket, decoded by datalink · token in the keychain" }
+        if source.service == .flightradar24 { return "Flightradar24 live feed, every 10 s around your flights and the selected aircraft" }
         guard let device = source.device else { return "Redis \(source.address) · \(source.channels)" }
         let plugged = state.receiver(for: source)
         return [device.model, device.serial.map { "serial \($0)" }, plugged.map { "port \($0.portPath)" },
@@ -215,11 +216,12 @@ struct LiveSourceEditor: View {
         case receiver = "Receiver"
         case redis = "Redis"
         case airframes = "Airframes.io"
+        case flightradar24 = "Flightradar24"
 
         var id: String { rawValue }
 
         /// What can be added: receivers are listed as they are plugged in.
-        static let addable: [Mode] = [.redis, .airframes]
+        static let addable: [Mode] = [.redis, .airframes, .flightradar24]
     }
 
     @Bindable var state: AppState
@@ -230,6 +232,9 @@ struct LiveSourceEditor: View {
     /// Typed in, never read back: the saved one stays in the keychain.
     @State private var token = ""
     @State private var hasToken = Keychain.read(AirframesFeed.tokenAccount)?.isEmpty == false
+    @State private var email = ""
+    @State private var password = ""
+    @State private var hasAccount = Flightradar24Feed.hasCredentials
     @Environment(\.dismiss) private var dismiss
 
     init(state: AppState, source: LiveSource, isNew: Bool, onSave: @escaping (LiveSource) -> Void) {
@@ -240,7 +245,8 @@ struct LiveSourceEditor: View {
         _source = State(initialValue: source)
         self.isNew = isNew
         self.onSave = onSave
-        _mode = State(initialValue: source.service == .airframes ? .airframes : source.isDevice ? .receiver : .redis)
+        _mode = State(initialValue: source.service == .airframes ? .airframes
+            : source.service == .flightradar24 ? .flightradar24 : source.isDevice ? .receiver : .redis)
     }
 
     var body: some View {
@@ -278,6 +284,16 @@ struct LiveSourceEditor: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            case .flightradar24:
+                Form {
+                    TextField("Name", text: $source.name, prompt: Text("Flightradar24"))
+                    TextField("Email", text: $email, prompt: Text(hasAccount ? "Account already known" : "Flightradar24 account"))
+                    SecureField("Password", text: $password, prompt: Text(hasAccount ? "Account already known" : "Optional"))
+                }
+                Text("Flightradar24's live feed, asked every 10 s for your flights in progress (Flighty) and the selected aircraft, in a box around where each should be. Its positions only fill what is not heard here, with its delay taken off. Your flights' tracks are written to ~/Documents/data/travel/flightradar24/, where the History finds them. The account comes from fr24's fr24.conf, else from what is typed here (kept in your login keychain); without one, fewer fields.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             case .redis:
                 Form {
                     TextField("Name", text: $source.name, prompt: Text("Redis"))
@@ -307,6 +323,7 @@ struct LiveSourceEditor: View {
         case .receiver: true
         case .redis: !source.address.trimmingCharacters(in: .whitespaces).isEmpty
         case .airframes: true
+        case .flightradar24: true
         }
     }
 
@@ -329,6 +346,18 @@ struct LiveSourceEditor: View {
             if saved.name.isEmpty { saved.name = "Airframes.io" }
             let typed = token.trimmingCharacters(in: .whitespacesAndNewlines)
             if !typed.isEmpty { Keychain.write(typed, for: AirframesFeed.tokenAccount) }
+        case .flightradar24:
+            saved.device = nil
+            saved.service = .flightradar24
+            saved.address = "flightradar24.com"
+            saved.channels = ""
+            if saved.name.isEmpty { saved.name = "Flightradar24" }
+            let login = email.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !login.isEmpty, !password.isEmpty {
+                Keychain.write("\(login)\n\(password)", for: Flightradar24Feed.credentialsAccount)
+                // Another account: its own token.
+                Keychain.write("", for: Flightradar24Feed.tokenAccount)
+            }
         }
         onSave(saved)
         dismiss()

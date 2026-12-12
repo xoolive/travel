@@ -7,7 +7,7 @@ struct MapPane: View {
 
     var body: some View {
         GlobeView(
-            entities: state.entities,
+            entities: state.entities + state.alternateEntities,
             selectedID: state.selectedID,
             track: state.selectedTrack,
             marks: state.layoutMarks + state.stationMarks + state.selectedMarks + planMarks,
@@ -16,8 +16,8 @@ struct MapPane: View {
             mineID: state.mineID,
             route: state.mineRoute,
             intent: state.selectedIntent,
-            plans: state.planRoutes.values.map { $0.points.map(\.position) },
-            replacedPlans: state.planRoutes.values.flatMap { $0.replaced.map { $0.map(\.position) } },
+            plans: shownRoutes.values.map { $0.points.map(\.position) },
+            replacedPlans: shownRoutes.values.flatMap { $0.replaced.map { $0.map(\.position) } },
             surfaces: state.airportLayouts.mapValues(\.surfaces),
             mineNote: state.mineNote,
             centerline: state.mineAlignment?.ongoing == true ? state.mineCenterline : [],
@@ -33,7 +33,10 @@ struct MapPane: View {
             style: style,
             focus: focus,
             zoomRequest: zoomRequest,
-            onSelect: { state.selectedID = $0 },
+            onSelect: { id in
+                // The second aircraft (Flightradar24) stands for the first.
+                state.selectedID = id.hasSuffix(Dataset.alternateSuffix) ? String(id.dropLast(Dataset.alternateSuffix.count)) : id
+            },
             onHoverRadar: { state.hoveredInterrogators = $0 },
             onSelectRadar: { state.selectedRadar = state.selectedRadar == $0 ? nil : $0 },
             onSelectNavaid: { state.selectNavaid(state.selectedNavaid == $0 ? nil : $0) },
@@ -41,9 +44,14 @@ struct MapPane: View {
         )
     }
 
+    /// The routes of the plans loaded, but those switched off on their card.
+    private var shownRoutes: [String: PlanRoute] {
+        state.planRoutes.filter { !state.hiddenPlans.contains($0.key) }
+    }
+
     /// Waypoint names of the dropped flight plans (airports aside).
     private var planMarks: [TrackMark] {
-        state.planRoutes.flatMap { id, route in
+        shownRoutes.flatMap { id, route in
             route.points.dropFirst().dropLast().enumerated().map { n, point in
                 TrackMark(id: "p\(id)\(n)", kind: .waypoint, position: point.position, label: point.name)
             }

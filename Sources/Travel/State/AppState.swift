@@ -33,6 +33,27 @@ struct SourceItem: Identifiable, Hashable {
     }
 }
 
+/// Recordings of one trip, shown as one card: those opened from a History
+/// trip, else those whose names give the same day and airports.
+struct RecordingGroup: Identifiable {
+    let id: String
+    var title: String
+    var route: String?
+    /// Noon UTC of the day, or the trip's departure.
+    var date: Double?
+    var timeZone: TimeZone?
+    var items: [SourceItem]
+    /// The trip's flight plans (B2B), by id, when loaded.
+    var plans: [String] = []
+
+    /// Files by provenance, in badge order.
+    var provenances: [(provenance: Provenance, items: [SourceItem])] {
+        Dictionary(grouping: items) { Provenance($0.url) }
+            .sorted { $0.key.order < $1.key.order }
+            .map { ($0.key, $0.value) }
+    }
+}
+
 /// UI-side state: sources, the displayed dataset, the clock and the selection.
 @MainActor
 @Observable
@@ -53,6 +74,104 @@ final class AppState {
     static func tag(_ source: LiveSource) -> String { livePrefix + source.id.uuidString }
 
     private(set) var sources: [SourceItem] = []
+    /// Second aircraft where Flightradar24 disagrees with the recording
+    /// (`Dataset.alternates`): on the map only.
+    private(set) var alternateEntities: [Entity] = []
+    /// The History trip each recording was opened from, by path.
+    @ObservationIgnored private var recordingTrips: [String: History.Entry] = [:]
+    /// The flight plans a History trip brought, by trip.
+    @ObservationIgnored private var tripPlans: [String: [String]] = [:]
+    /// Flight plans kept loaded but not drawn on the map (B2B badge off).
+    var hiddenPlans: Set<String> = []
+
+    /// Draws or hides a card's flight plans.
+    func togglePlans(of group: RecordingGroup) {
+        let ids = Set(group.plans)
+        if ids.isSubset(of: hiddenPlans) { hiddenPlans.subtract(ids) } else { hiddenPlans.formUnion(ids) }
+    }
+
+    /// The recordings, a card per trip, in the order they were added.
+    var recordingGroups: [RecordingGroup] {
+        var groups: [RecordingGroup] = []
+        var index: [String: Int] = [:]
+        for item in sources {
+            let group: RecordingGroup
+            if let entry = recordingTrips[item.id] {
+                group = RecordingGroup(id: entry.id, title: entry.title,
+                                       route: entry.origin.flatMap { o in entry.destination.map { "\(o) → \($0)" } },
+                                       date: entry.date, timeZone: entry.calendar.timeZone, items: [],
+                                       plans: (tripPlans[entry.id] ?? []).filter { id in flightPlans.contains { $0.id == id } })
+            } else {
+                // 20261211_AF7420_LFPG_LFBO_opensky: the day and the airports.
+                let stem = item.url.lastPathComponent.components(separatedBy: ".")[0]
+                let tokens = stem.split(whereSeparator: { "_-() ".contains($0) }).map(String.init)
+                let day = tokens.first.flatMap { $0.count == 8 && $0.allSatisfy(\.isNumber) ? $0 : nil }
+                let airports = tokens.filter { $0.count == 4 && Airports.entry(code: $0)?.icao == $0 }
+                let number = tokens.dropFirst().first { $0.wholeMatch(of: #/[A-Z0-9]{2,3}\d{1,4}[A-Z]{0,2}/#) != nil && !$0.hasPrefix("AA") }
+                let date = day.flatMap { day -> Double? in
+                    guard let y = Int(day.prefix(4)), let m = Int(day.dropFirst(4).prefix(2)), let d = Int(day.suffix(2)),
+                          let date = Calendar.utc.date(from: DateComponents(year: y, month: m, day: d)) else { return nil }
+                    return date.timeIntervalSince1970 + 43200
+                }
+                let key = day.map { airports.count >= 2 ? "\($0) \(airports[0])-\(airports[1])" : stem } ?? stem
+                group = RecordingGroup(id: "files \(key)", title: number ?? (airports.count >= 2 ? "" : item.title),
+                                       route: airports.count >= 2 ? "\(airports[0]) → \(airports[1])" : nil,
+                                       date: date, timeZone: nil, items: [])
+            }
+            if let i = index[group.id] {
+                groups[i].items.append(item)
+                if groups[i].title.isEmpty { groups[i].title = group.title }
+            } else {
+                index[group.id] = groups.count
+                var group = group
+                group.items = [item]
+                groups.append(group)
+            }
+        }
+        return groups
+    }
+
+    /// Shows a trip's recordings: all of them, or those of the card already
+    /// shown when it is.
+    func showGroup(_ group: RecordingGroup) {
+        let ids = Set(group.items.map(\.id))
+        if !selection.isEmpty, selection.isSubset(of: ids) { return }
+        selection = ids
+    }
+
+    /// Switches recordings of a card on or off (a badge clicked); the
+    /// others of the card stay as they are. On a card not shown, shows
+    /// that source alone.
+    func toggle(_ items: [SourceItem], in group: RecordingGroup) {
+        let ids = Set(group.items.map(\.id))
+        var shown = selection.intersection(ids)
+        let toggled = Set(items.map(\.id))
+        // A card not shown: only that source.
+        if shown.isEmpty {
+            shown = toggled
+        } else if toggled.isSubset(of: shown) {
+            shown.subtract(toggled)
+        } else {
+            shown.formUnion(toggled)
+        }
+        keepingView = !selection.intersection(ids).isEmpty && !shown.isEmpty
+        selection = shown
+    }
+
+    /// Takes a whole card away.
+    func remove(_ group: RecordingGroup) {
+        let ids = Set(group.items.map(\.id))
+        // Its flight leaves Flights too, unless listed there anyway (around now).
+        if let flight = group.items.lazy.compactMap({ self.recordingTrips[$0.id]?.flight }).first,
+           canRemoveFromList(flight) {
+            removeFromList(flight)
+        }
+        sources.removeAll { ids.contains($0.id) }
+        selection.subtract(ids)
+        for id in ids { recordingTrips[id] = nil }
+        tripPlans[group.id] = nil
+        if sources.isEmpty { historyFlights = [:] }
+    }
     private(set) var liveSources: [LiveSource] = []
     private(set) var liveStatus: [UUID: LiveStatus] = [:]
 
@@ -177,7 +296,7 @@ final class AppState {
         activities.removeAll { $0.error != nil }
     }
 
-    /// The "Go to airport" panel (⇧⌘G).
+    /// The "Go to airport" panel (⌘G).
     var showsGoTo = false
 
     /// Zooms on the airport chosen in "Go to", and shows its runways and stands.
@@ -401,9 +520,71 @@ final class AppState {
     /// Keeps the radius of the Airframes.io feeds on the aircraft followed.
     private func refreshFeedCenters() {
         let center = followedPosition()
+        let followed = Set([mineID, selectedID].compactMap { $0 })
         for feed in feeds.values {
             (feed as? AirframesFeed)?.center = center
+            (feed as? AirframesFeed)?.followed = followed
         }
+        let fr24 = feeds.values.compactMap { $0 as? Flightradar24Feed }
+        if !fr24.isEmpty, Date().timeIntervalSince(flightradar24Refreshed) >= 5 {
+            flightradar24Refreshed = Date()
+            let targets = flightradar24Targets()
+            for feed in fr24 { feed.targets = targets }
+        }
+    }
+
+    @ObservationIgnored private var flightradar24Refreshed = Date.distantPast
+
+    /// What Flightradar24 is asked for: the user's flights in progress now
+    /// (written to the data folder too), and the selected aircraft.
+    private func flightradar24Targets() -> [Flightradar24Target] {
+        let now = Date().timeIntervalSince1970
+        let live = liveDataset
+        /// Its last position heard in the last 10 minutes, and how old it is.
+        func heard(_ id: String) -> (LatLon, Double)? {
+            guard let last = live.recentPath(of: id, from: now - 600, to: now + 60).last else { return nil }
+            return (last.position, max(0, now - last.t))
+        }
+        var targets: [Flightradar24Target] = []
+        for flight in ownFlights where !flight.isCancelled && flight.covers(now) {
+            let plan = plan(for: flight)
+            let id = flight.tail.flatMap { database.address(ofRegistration: $0) } ?? plan?.address
+            var target = Flightradar24Target(registration: flight.tail, callsign: plan?.callsign ?? flight.callsign, icao24: id)
+            target.record = .init(number: flight.number, origin: flight.origin, destination: flight.destination,
+                                  departure: flight.departure)
+            if let (position, age) = id.flatMap(heard) {
+                // About 8° an hour at cruise speed.
+                target.expected = position
+                target.margin = 1 + age * 0.0025
+            } else {
+                target.expected = Self.scheduledPosition(flight, at: now)
+                target.margin = 3
+            }
+            targets.append(target)
+        }
+        if let id = selectedID, !targets.contains(where: { $0.icao24 == id }),
+           let entity = entities.first(where: { $0.id == id && $0.kind == .aircraft }),
+           let latitude = entity.latitude, let longitude = entity.longitude {
+            let registration = database.lookup(id)?.registration
+            if registration != nil || entity.name != nil {
+                targets.append(Flightradar24Target(registration: registration, callsign: entity.name,
+                                                   expected: LatLon(latitude: latitude, longitude: longitude), icao24: id))
+            }
+        }
+        return targets
+    }
+
+    /// Where a flight should be from its times alone: at its departure
+    /// airport until takeoff, at its destination after landing, along the
+    /// great circle in between.
+    static func scheduledPosition(_ flight: OwnFlight, at t: Double) -> LatLon? {
+        guard let origin = flight.originPosition else { return flight.destinationPosition }
+        let times = flight.times
+        let takeoff = times.takeOffActual ?? times.takeOffEstimated ?? flight.offBlock + 900
+        let landing = times.landingActual ?? times.landingEstimated ?? flight.inBlock - 300
+        guard landing > takeoff else { return origin }
+        let fraction = min(1, max(0, (t - takeoff) / (landing - takeoff)))
+        return Geo.interpolate(origin, flight.destinationPosition, fraction: fraction)
     }
 
     // MARK: Radio navigation aids layer
@@ -1135,6 +1316,10 @@ final class AppState {
                 : "Travel cannot read the files of \(entry.title) yet: " + reasons.joined(separator: "; ") + "."
             return
         }
+        for url in readable { recordingTrips[url.path] = entry }
+        let plans = entry.opened.filter { $0.kind == .plan }.compactMap { FlightPlan.load($0.url)?.id }
+        tripPlans[entry.id] = plans
+        hiddenPlans.subtract(plans)
         add(readable)
     }
 
@@ -1694,15 +1879,6 @@ final class AppState {
         return candidates.filter { FileManager.default.fileExists(atPath: $0.path) }.prefix(1).map { $0 }
     }
 
-    /// Removes a recording, or all the selected ones when it is one of them.
-    func remove(_ item: SourceItem) {
-        let ids = selection.contains(item.id) ? selection : [item.id]
-        sources.removeAll { ids.contains($0.id) }
-        selection.subtract(ids)
-        // Nothing left of a trip opened from History: it leaves Flights too.
-        if sources.isEmpty { historyFlights = [:] }
-    }
-
     /// Whether a flight listed under Flights can be removed from the list:
     /// those around now stay (their plan is fetched).
     func canRemoveFromList(_ flight: OwnFlight) -> Bool {
@@ -1760,7 +1936,12 @@ final class AppState {
         case .airframes:
             let airframes = AirframesFeed(source: source, onStatus: onStatus, onBatch: onBatch)
             airframes.center = followedPosition()
+            airframes.followed = Set([mineID, selectedID].compactMap { $0 })
             feed = airframes
+        case .flightradar24:
+            let flightradar24 = Flightradar24Feed(source: source, onStatus: onStatus, onBatch: onBatch)
+            flightradar24.targets = flightradar24Targets()
+            feed = flightradar24
         case nil:
             feed = LiveFeed(source: source, onStatus: onStatus, onBatch: onBatch)
         }
@@ -1999,10 +2180,13 @@ final class AppState {
                 show(liveDataset)
             }
         } else {
-            isPlaying = false
-            selectedID = nil
+            if !keepingView {
+                isPlaying = false
+                selectedID = nil
+            }
             let items = sources.filter { selection.contains($0.id) }
             if items.isEmpty {
+                keepingView = false
                 show(nil)
             } else {
                 load(items)
@@ -2010,7 +2194,8 @@ final class AppState {
         }
     }
 
-    private func show(_ dataset: Dataset?) {
+    private func show(_ dataset: Dataset?, keepingView: Bool = false) {
+        let clock = (time: currentTime, playing: isPlaying)
         self.dataset = dataset
         revision = dataset?.revision ?? 0
         entities = []
@@ -2030,37 +2215,59 @@ final class AppState {
         } else {
             rangeStart = dataset.start
             rangeEnd = max(dataset.end, dataset.start + 1)
-            currentTime = dataset.start
-            isPlaying = true
+            // A source switched on or off: where the replay was.
+            currentTime = keepingView ? min(rangeEnd, max(rangeStart, clock.time)) : dataset.start
+            isPlaying = keepingView ? clock.playing : true
         }
         syncPlots(force: true)
         refresh()
         startTicker()
     }
 
+    /// Each recording as read, its gaps not filled yet: switching sources
+    /// of a trip on and off puts them together again without reading.
+    @ObservationIgnored private var loadedParts: [String: [Series]] = [:]
+    /// Set by a badge: the clock and the selected aircraft stay.
+    @ObservationIgnored private var keepingView = false
+
     private func load(_ items: [SourceItem]) {
-        let urls = items.map(\.url)
+        // Forget what is no longer listed.
+        let listed = Set(sources.map(\.id))
+        loadedParts = loadedParts.filter { listed.contains($0.key) }
+        let missing = items.filter { loadedParts[$0.id] == nil }
         let name = items.count == 1 ? items[0].title : "\(items.count) recordings"
-        loadProgress = 0
+        let keep = keepingView
+        keepingView = false
+        loadProgress = missing.isEmpty ? nil : 0
         loading = Task {
             do {
-                let worker = Task.detached(priority: .userInitiated) {
-                    try RecordingLoader.load(urls) { fraction in
-                        Task { @MainActor in
-                            if self.loadProgress != nil { self.loadProgress = fraction }
+                let cached = loadedParts
+                let worker = Task.detached(priority: .userInitiated) { () throws -> (parts: [String: [Series]], series: [Series]) in
+                    var parts = cached
+                    for (n, item) in missing.enumerated() {
+                        try Task.checkCancellation()
+                        parts[item.id] = try RecordingLoader.load([item.url], fill: false) { fraction in
+                            let total = (Double(n) + fraction) / Double(missing.count)
+                            Task { @MainActor in
+                                if self.loadProgress != nil { self.loadProgress = total }
+                            }
                         }
                     }
+                    let series = RecordingLoader.combine(items.compactMap { parts[$0.id] })
+                    guard !series.isEmpty else { throw RecordingLoader.LoadError.empty }
+                    return (parts, series)
                 }
                 // Cancelling the load stops the worker too.
-                let series = try await withTaskCancellationHandler {
+                let result = try await withTaskCancellationHandler {
                     try await worker.value
                 } onCancel: {
                     worker.cancel()
                 }
                 guard !Task.isCancelled else { return }
+                for item in missing { loadedParts[item.id] = result.parts[item.id] }
                 let dataset = Dataset(name: name, isLive: false, database: database)
-                dataset.merge(series)
-                show(dataset)
+                dataset.merge(result.series)
+                show(dataset, keepingView: keep)
                 placeOnVorSession()
             } catch is CancellationError {
                 return
@@ -2088,6 +2295,27 @@ final class AppState {
         stopVorAudio()
         if isLive { following = false }
         currentTime = min(rangeEnd, max(rangeStart, time))
+    }
+
+    /// There is a live view to go back to.
+    var canGoLive: Bool { !isLive && !liveSources.isEmpty }
+
+    /// From a recording or a trip back to the live view, at the present:
+    /// the sources running stay as they are (their data kept meanwhile);
+    /// with none running, the first one is started.
+    func goLive() {
+        guard !isLive else { return followLive() }
+        selectedID = nil
+        // The trip's card closes; that of a flight in the air now stays.
+        let now = Date().timeIntervalSince1970
+        if let id = selectedFlightID, !ownFlights.contains(where: { $0.id == id && $0.covers(now) }) {
+            selectedFlightID = nil
+        }
+        let running = liveSources.filter { isRunning($0) }.map(Self.tag)
+        let wanted = running.isEmpty ? shownLiveSources.prefix(1).map(Self.tag) : running
+        guard !wanted.isEmpty else { return }
+        selection = Set(wanted)
+        followLive()
     }
 
     func followLive() {
@@ -2155,6 +2383,8 @@ final class AppState {
         entities = dataset.entities(at: currentTime, around: lastHorizon.map { ($0.place, $0.range + 300_000) }, keep: selectedID)
         refreshMine()
         if let visible = withinRadioHorizon(entities) { entities = visible }
+        let ghosts = dataset.isLive ? [] : dataset.alternates(of: entities, at: currentTime)
+        if ghosts != alternateEntities { alternateEntities = ghosts }
         // The side panel, table and plots follow at most twice a second
         // while playing: redrawing them on every tick cost more than the map.
         let now = Date()

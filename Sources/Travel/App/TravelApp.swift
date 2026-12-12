@@ -34,10 +34,13 @@ struct TravelApp: App {
                     }
                 }
             }
-            // As in the Finder: Go ▸ Go to… (⇧⌘G).
+            // Go ▸ Go to… (⌘G: Travel has no Find menu for it to clash with).
             CommandMenu("Go") {
                 Button("Go to…") { delegate.state.showsGoTo = true }
-                    .keyboardShortcut("g", modifiers: [.command, .shift])
+                    .keyboardShortcut("g")
+                Button("Live") { delegate.state.goLive() }
+                    .keyboardShortcut("l")
+                    .disabled(delegate.state.liveSources.isEmpty)
             }
         }
     }
