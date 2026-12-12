@@ -58,6 +58,8 @@ struct GlobeView: NSViewRepresentable {
     var centerline: [LatLon] = []
     /// Aurora forecast shown as shading, when the layer is on.
     var aurora: AuroraGrid?
+    /// The trips of the history filter, all at once.
+    var historyMap: HistoryMap?
     /// Radio navigation aids, when the layer is on.
     var navaids: [Navaid] = []
     var selectedNavaid: String?
@@ -73,6 +75,9 @@ struct GlobeView: NSViewRepresentable {
     var onHoverRadar: ([String]) -> Void = { _ in }
     var onSelectRadar: (String) -> Void = { _ in }
     var onSelectNavaid: (String) -> Void = { _ in }
+    /// An airport of the history map clicked (its dot, or the map's own
+    /// airport): ICAO code, else the code the trips give.
+    var onSelectHistoryAirport: (String) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -90,6 +95,12 @@ struct GlobeView: NSViewRepresentable {
             heading: 0
         )
         DebugRadials.add(to: map)
+        // A click on the map's own airport names (history map).
+        let click = NSClickGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.clicked(_:)))
+        click.delaysPrimaryMouseButtonEvents = false
+        map.addGestureRecognizer(click)
+        // Hovering the trips of the history map.
+        context.coordinator.trackMouse(on: map)
         return map
     }
 
@@ -99,6 +110,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.onHoverRadar = onHoverRadar
         coordinator.onSelectRadar = onSelectRadar
         coordinator.onSelectNavaid = onSelectNavaid
+        coordinator.onSelectHistoryAirport = onSelectHistoryAirport
         coordinator.syncVorFans(vorFans, on: map)
         coordinator.syncMyLocation(myLocation, on: map)
         if coordinator.navaids.count != navaids.count || coordinator.selectedNavaid != selectedNavaid {
@@ -122,6 +134,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.syncRadars(radars, on: map)
         coordinator.syncMine(mineID, route: route, note: mineNote, centerline: centerline, on: map)
         coordinator.syncAurora(aurora, on: map)
+        coordinator.syncHistoryMap(historyMap, on: map)
         coordinator.refreshIcons(on: map)
     }
 
@@ -173,6 +186,8 @@ struct GlobeView: NSViewRepresentable {
             guard wanted != drawn else { return }
             drawn = wanted
             map.preferredConfiguration = wanted.configuration
+            // The new configuration may not draw the history map again.
+            redrawHistoryMap(on: map)
         }
 
         // Stored here for the extensions: Overlays.swift, Mine.swift.
@@ -181,6 +196,12 @@ struct GlobeView: NSViewRepresentable {
         var markLinks: [String: MKPolyline] = [:]
 
         var auroraOverlay: AuroraOverlay?
+        var historyMapOverlay: HistoryMapOverlay?
+        var historyGroundOverlays: [HistoryGroundOverlay] = []
+        weak var trackedMap: MKMapView?
+        var historyHoverCard: PassThroughHostingView<HistoryTripCard>?
+        var historyHighlight: HistoryHighlight?
+        var historyHovered: Int?
 
         var planLines: [MKPolyline] = []
         var surfaces: [String: [AirportLayout.Surface]] = [:]
@@ -220,6 +241,10 @@ struct GlobeView: NSViewRepresentable {
         var shownVorFans: [VorFan] = []
         var vorFanOverlays: [MKOverlay] = []
         var onSelectNavaid: (String) -> Void = { _ in }
+        var onSelectHistoryAirport: (String) -> Void = { _ in }
+        var historyAirports: [String: HistoryAirportAnnotation] = [:]
+        var historyMapShown: UUID?
+        var showsHistoryAirports: Bool?
 
         var mineID: String?
         var mineNote: String?
@@ -343,6 +368,8 @@ struct GlobeView: NSViewRepresentable {
                 return view
             }
             if let navaid = annotation as? NavaidAnnotation { return navaidView(navaid, on: mapView) }
+            if let airport = annotation as? HistoryAirportAnnotation { return historyAirportView(airport, on: mapView) }
+
             if annotation is MyLocationAnnotation {
                 let view = MKAnnotationView(annotation: annotation, reuseIdentifier: nil)
                 view.image = MyLocationAnnotation.image
@@ -422,6 +449,9 @@ struct GlobeView: NSViewRepresentable {
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if overlay is AuroraOverlay { return AuroraRenderer(overlay: overlay) }
+            if overlay is HistoryMapOverlay { return HistoryMapRenderer(overlay: overlay) }
+            if overlay is HistoryGroundOverlay { return HistoryGroundRenderer(overlay: overlay) }
+            if let renderer = historyHighlightRenderer(for: overlay) { return renderer }
             if let renderer = surfaceRenderer(for: overlay) { return renderer }
             if let renderer = vorFanRenderer(for: overlay) { return renderer }
             if let wedge = overlay as? MKPolygon, wedge.title == DebugRadials.wedgeTitle {
@@ -494,6 +524,11 @@ struct GlobeView: NSViewRepresentable {
         }
 
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+            if let airport = view.annotation as? HistoryAirportAnnotation {
+                mapView.deselectAnnotation(airport, animated: false)
+                onSelectHistoryAirport(airport.airport.code)
+                return
+            }
             if let mark = view.annotation as? MarkAnnotation {
                 mapView.deselectAnnotation(mark, animated: false)
                 return
@@ -520,6 +555,7 @@ struct GlobeView: NSViewRepresentable {
         func mapViewDidChangeVisibleRegion(_ mapView: MKMapView) {
             refreshIcons(on: mapView)
             refreshAirportLabels(on: mapView)
+            refreshHistoryAirports(on: mapView)
         }
 
         /// Stands appear close to the ground only, runway numbers a little

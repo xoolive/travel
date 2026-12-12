@@ -286,6 +286,24 @@ extension ContentView {
                 print("no trip \(options[i + 1]) in History")
             }
         }
+        // --history-map QUERY: the trips the History filter finds, on the map
+        // ("": all of them, around the Mac).
+        if let i = options.firstIndex(of: "--history-map"), i + 1 < options.count {
+            let years = await Task.detached { History.scan(flights: Flighty.ownFlights(manual: true)) }.value
+            let entries = History.filter(years, options[i + 1]).flatMap(\.entries)
+            print("history map: \(entries.count) trips")
+            fflush(stdout)
+            state.showHistoryMap(entries, aroundHere: options[i + 1].trimmingCharacters(in: .whitespaces).isEmpty)
+            while state.historyMapTask != nil, state.historyMapStatus?.contains("great circles") != true {
+                try? await Task.sleep(for: .milliseconds(500))
+            }
+            print("history map: \(state.historyMapStatus ?? "")")
+            fflush(stdout)
+            // --history-airport CODE: its statistics card.
+            if let k = options.firstIndex(of: "--history-airport"), k + 1 < options.count {
+                state.selectHistoryAirport(AirportStats.key(options[k + 1]))
+            }
+        }
         // --time HH:MM[:SS]: pause at that UTC time on the recording's first day.
         if let i = options.firstIndex(of: "--time"), i + 1 < options.count {
             let parts = options[i + 1].split(separator: ":").compactMap { Double($0) }

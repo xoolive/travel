@@ -8,6 +8,23 @@ struct FlightPlanView: View {
     @Bindable var state: AppState
     let plan: FlightPlan
 
+    @ViewBuilder
+    private func trackButton(_ source: TrackFetch.Source, label: String, enabled: Bool, help: String) -> some View {
+        if state.trackFetching.contains("\(plan.id) \(source.rawValue)") {
+            ProgressView().controlSize(.mini)
+        } else {
+            Button {
+                Task { await state.fetchTrack(plan, from: source) }
+            } label: {
+                Label(label, systemImage: "arrow.down.circle")
+            }
+            .buttonStyle(.borderless)
+            .font(.caption)
+            .disabled(!enabled)
+            .help(help)
+        }
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
@@ -16,6 +33,13 @@ struct FlightPlanView: View {
                     .foregroundStyle(.secondary)
                     .help("All times UTC; +1 means the next day after the EOBT. ETOA is the filed arrival time, never updated; ATOA is NM's current arrival time, shown with ~ until the flight ends, then the actual one.")
                 Spacer()
+                // Once it has left: its trajectory, when no antenna recorded it.
+                if let request = state.trackRequest(plan), request.start <= Date().timeIntervalSince1970 {
+                    trackButton(.flightradar24, label: "FR24", enabled: request.number != nil || request.registration != nil,
+                                help: "Download the trajectory from Flightradar24 (logged in: a point every 30 s or so)")
+                    trackButton(.opensky, label: "OpenSky", enabled: request.icao24 != nil,
+                                help: "Download every ADS-B message OpenSky received for the flight, ground included (the last hour may be missing: OpenSky ingests by the hour)")
+                }
                 if state.planRefreshing.contains(plan.id) {
                     ProgressView().controlSize(.mini)
                 } else {
@@ -31,6 +55,9 @@ struct FlightPlanView: View {
             }
             if let note = state.planRefreshNote[plan.id] {
                 Text(note).font(.caption2).foregroundStyle(.secondary)
+            }
+            if let note = state.trackNote[plan.id] {
+                Text(note).font(.caption2).foregroundStyle(note.contains("failed") ? .orange : .secondary)
             }
 
             HStack(alignment: .top, spacing: 6) {
@@ -108,6 +135,56 @@ struct FlightPlanView: View {
         ].filter { $0.value != nil }
     }
 
+    /// "Weather", "ATC capacity" from WEATHER, ATC_CAPACITY.
+    private static func words(_ code: String) -> String {
+        let text = code.replacingOccurrences(of: "_", with: " ").lowercased()
+        return ["atc", "atfm"].reduce(text.prefix(1).uppercased() + text.dropFirst()) {
+            $0.replacingOccurrences(of: $1, with: $1.uppercased(), options: .caseInsensitive)
+        }
+    }
+
+    private func regulationInfoView(_ info: B2BFetch.RegulationInfo) -> some View {
+        let clock = { (t: String?) in t.map { AirportCard.Row.clock($0, reference: plan.eobt) } ?? "?" }
+        return VStack(alignment: .leading, spacing: 1) {
+            Text([info.reason.map(Self.words), info.remark].compactMap { $0 }.joined(separator: ": "))
+                .font(.caption.weight(.medium))
+            Text([info.description, info.type.map(Self.words), "\(clock(info.wef))–\(clock(info.unt))"]
+                    .compactMap { $0 }.joined(separator: " · "))
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            if !info.rates.isEmpty {
+                Text("Rate " + info.rates.map { rate in
+                    "\(clock(rate.wef)) \(rate.rate.map { "\($0)/h" } ?? "?")"
+                }.joined(separator: " · "))
+                    .font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 2)
+    }
+
+    /// The regulation's changes and the CTOTs NM gave, oldest first:
+    /// "23:17 none → EHAMA07E", "23:17 CTOT 05:30", "23:32 CTOT 05:34 → 05:49".
+    private var timeline: [String] {
+        let clock = { (t: String) in AirportCard.Row.clock(t, reference: plan.eobt) }
+        var lines: [(at: String, order: Int, text: String)] = plan.regulationHistory.map { change in
+            (change.at, 0, "\(clock(change.at)) \(change.from ?? "none") → \(change.to ?? "none")"
+                + (plan.ctotHistory.isEmpty ? change.ctot.map { " · CTOT \(clock($0))" } ?? "" : ""))
+        }
+        var previous: String?
+        for change in plan.ctotHistory {
+            let text = switch (previous, change.ctot) {
+            case (nil, let ctot?): "CTOT \(clock(ctot))"
+            case (let from?, let ctot?): "CTOT \(clock(from)) → \(clock(ctot))"
+            case (_, nil): "CTOT cancelled"
+            }
+            lines.append((change.at, 1, "\(clock(change.at)) \(text)"))
+            previous = change.ctot
+        }
+        return lines.sorted { ($0.at, $0.order) < ($1.at, $1.order) }.map(\.text)
+    }
+
     @ViewBuilder
     private var regulationView: some View {
         if let regulation = plan.regulation {
@@ -135,14 +212,18 @@ struct FlightPlanView: View {
                 } else if regulation.others {
                     Text("Other regulations too").font(.caption2).foregroundStyle(.secondary)
                 }
-                ForEach(Array(plan.regulationHistory.enumerated()), id: \.offset) { _, change in
-                    Text("\(AirportCard.Row.clock(change.at, reference: plan.eobt)) "
-                         + "\(change.from ?? "none") → \(change.to ?? "none")"
-                         + (change.ctot.map { " · CTOT \(AirportCard.Row.clock($0, reference: plan.eobt))" } ?? ""))
+                // Why, as NM gives it (asked through atmlab).
+                if let info = state.regulationInfo["\(regulation.id) \(plan.eobt.prefix(10))"] {
+                    regulationInfoView(info)
+                }
+                // The regulation's changes and every CTOT, in time order.
+                ForEach(Array(timeline.enumerated()), id: \.offset) { _, line in
+                    Text(line)
                         .font(.caption2.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
             }
+            .task(id: regulation.id) { await state.loadRegulation(regulation.id, day: String(plan.eobt.prefix(10))) }
         } else if plan.exemptFromRegulations {
             Label("Exempt from regulations", systemImage: "checkmark.shield")
                 .font(.caption)

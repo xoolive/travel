@@ -127,6 +127,8 @@ extension GlobeView.Coordinator {
             surfaceOverlays[icao] = overlays
             // Under everything else drawn on the map, above its roads.
             map.addOverlays(overlays, level: .aboveRoads)
+            // The history map stays above them.
+            redrawHistoryMap(on: map)
         }
     }
 

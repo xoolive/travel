@@ -931,8 +931,13 @@ final class AppState {
     /// Own flights departing within this many seconds get their plan fetched.
     static let upcomingHorizon = 24 * 3600.0
     /// A flight's plan is fetched automatically at most this often, across
-    /// launches; asked for by hand, whenever.
-    static let upcomingInterval = 3600.0
+    /// launches; asked for by hand, whenever. Within 3 hours of departure
+    /// and in the air, every 5 minutes (slots, EOBT and stand change fast
+    /// then); within 12 hours, every 15 minutes; else every hour.
+    static func upcomingInterval(_ flight: OwnFlight, now: Double = Date().timeIntervalSince1970) -> Double {
+        let until = flight.departure - now
+        return until < 3 * 3600 ? 300 : until < 12 * 3600 ? 900 : 3600
+    }
 
     /// The last attempt at a flight's plan, kept across launches: what it
     /// gave is shown again until the next one.
@@ -973,6 +978,22 @@ final class AppState {
         return attempts.filter { Date().timeIntervalSince($0.value.date) < 3 * 86_400 }
     }()
     private static let planAttemptsKey = "upcomingPlanAttempts"
+
+    /// The last attempt at a flight's plan. Its id holds the departure time,
+    /// which Flighty moves with every delay: the attempts of the same flight
+    /// number departing within 12 hours count too; the latest that gave a
+    /// plan, else the latest.
+    private func lastAttempt(_ flight: OwnFlight) -> PlanAttempt? {
+        let prefix = "\(flight.number)@"
+        let attempts = upcomingAttempt
+            .filter { key, _ in
+                key == flight.id || (key.hasPrefix(prefix)
+                    && Double(key.dropFirst(prefix.count)).map { abs($0 - flight.departure) < 12 * 3600 } == true)
+            }
+            .map(\.value)
+            .sorted { $0.date > $1.date }
+        return attempts.first { $0.path != nil } ?? attempts.first
+    }
 
     private func recordAttempt(_ flight: OwnFlight, _ attempt: PlanAttempt) {
         upcomingAttempt[flight.id] = attempt
@@ -1037,16 +1058,16 @@ final class AppState {
     /// aircraft is not shown.
     var selectedPlanID: String?
 
-    /// Every 15 minutes: re-read Flighty, and for each own flight departing in
-    /// the next 24 hours or in the air, fetch its filed plan with
-    /// atmlab (at most every hour per flight, even across launches: the
-    /// plan may change until departure) and show it.
+    /// Every 5 minutes: re-read Flighty, and for each own flight departing in
+    /// the next 24 hours or in the air, fetch its filed plan with atmlab
+    /// (at most every `upcomingInterval` per flight, even across launches:
+    /// the plan may change until departure) and show it.
     private func startUpcomingPlans() {
         guard ProcessInfo.processInfo.environment["TRAVEL_NO_B2B"] == nil else { return }
         upcomingTask = Task { [weak self] in
             while !Task.isCancelled {
                 await self?.fetchUpcomingPlans()
-                try? await Task.sleep(for: .seconds(900))
+                try? await Task.sleep(for: .seconds(300))
             }
         }
     }
@@ -1060,6 +1081,25 @@ final class AppState {
     /// Past trips by year, newest first; nil until first scanned.
     private(set) var history: [History.Year]?
     private(set) var isScanningHistory = false
+    /// The trips of the history filter, all on the map (HistoryMap.swift).
+    var historyMap: HistoryMap?
+    var historyMapStatus: String?
+    /// The trips on the history map, for the statistics of an airport.
+    var historyMapEntries: [History.Entry] = []
+    /// The cancelled ones among those filtered, for the statistics.
+    var historyMapCancelled: [History.Entry] = []
+    /// What each trip on the map did (runways, go-arounds…), by trip.
+    var historyMapEvents: [String: [FlightEvent]] = [:]
+    /// What was read of each trip, by trip.
+    var historyMapParts: [String: HistoryMapPart] = [:]
+    /// Only the flights of the airport whose card is open.
+    var historyAirportFilter: HistoryAirportFilter?
+    /// The airport whose statistics are shown (ICAO, else the code given).
+    var selectedHistoryAirport: String?
+    var historyMapSettings = HistoryMapSettings.load() {
+        didSet { if historyMapSettings != oldValue { historyMapSettingsChanged(from: oldValue) } }
+    }
+    var historyMapTask: Task<Void, Never>?
 
     /// Reads Flighty and the data folder again.
     func scanHistory() {
@@ -1111,8 +1151,14 @@ final class AppState {
         // Departing within 24 hours, or in the air (its plan may still change,
         // and a Travel restarted in flight needs it again).
         let upcoming = flights.filter { $0.departure <= now + Self.upcomingHorizon && $0.arrival >= now }
+        // Landed within 24 hours: still listed, the plan last fetched shown
+        // again, without asking B2B.
+        for flight in flights where flight.arrival < now && flight.arrival >= now - Self.upcomingHorizon
+            && planStatus[flight.id] == nil {
+            if let last = lastAttempt(flight) { restore(flight, last) }
+        }
         for flight in upcoming {
-            if !force, let last = upcomingAttempt[flight.id], Date().timeIntervalSince(last.date) < Self.upcomingInterval {
+            if !force, let last = lastAttempt(flight), Date().timeIntervalSince(last.date) < Self.upcomingInterval(flight, now: now) - 30 {
                 // Just launched: what that attempt gave.
                 if planStatus[flight.id] == nil { restore(flight, last) }
                 continue
@@ -1127,6 +1173,17 @@ final class AppState {
     /// Plans being downloaded again from the flight plan section, and what
     /// came of the last attempt, by plan id.
     private(set) var planRefreshing: Set<String> = []
+    /// What NM says of the regulations of the plans shown, by "ID day".
+    private(set) var regulationInfo: [String: B2BFetch.RegulationInfo] = [:]
+    @ObservationIgnored private var regulationAsked: [String: Date] = [:]
+
+    /// Asks NM about a regulation (atmlab), at most every hour.
+    func loadRegulation(_ id: String, day: String) async {
+        let key = "\(id) \(day)"
+        if let asked = regulationAsked[key], Date().timeIntervalSince(asked) < 3600 { return }
+        regulationAsked[key] = Date()
+        if let info = await B2BFetch.regulation(id, day: day) { regulationInfo[key] = info }
+    }
     private(set) var planRefreshNote: [String: String] = [:]
 
     /// Downloads a loaded plan again (any flight with B2B data), and shows
@@ -1153,6 +1210,63 @@ final class AppState {
 
     /// Fetches one flight's plan now, and shows it; `refresh` downloads it
     /// again instead of reusing saved files.
+    /// Plans whose trajectory is being downloaded (FR24, OpenSky), and what
+    /// came of the last attempt, by plan id.
+    private(set) var trackFetching: Set<String> = []
+    private(set) var trackNote: [String: String] = [:]
+
+    /// The user's flight a plan is for, if any.
+    func ownFlight(of plan: FlightPlan) -> OwnFlight? {
+        listedFlights.first { self.plan(for: $0)?.id == plan.id }
+    }
+
+    /// What to ask FR24 or OpenSky for a plan's flight: its address and
+    /// registration from the plan (or the aircraft database), its number
+    /// and block times from Flighty when it is the user's.
+    func trackRequest(_ plan: FlightPlan) -> TrackFetch.Request? {
+        guard let eobt = Self.planDate(plan.eobt) else { return nil }
+        let own = ownFlight(of: plan)
+        let times = plan.times
+        let off = own?.times.offBlockActual ?? times.aobt.flatMap(Self.planDate) ?? eobt
+        let on = own?.times.inBlockActual ?? times.inBlock.flatMap(Self.planDate) ?? times.ata.flatMap(Self.planDate)
+            ?? own?.inBlock ?? times.eta.flatMap(Self.planDate) ?? off + 4 * 3600
+        let registration = plan.registration ?? own?.tail
+        let icao24 = plan.address ?? registration.flatMap { database.address(ofRegistration: $0) }
+        return TrackFetch.Request(
+            number: own?.number, registration: registration, icao24: icao24,
+            origin: plan.departure, destination: plan.destination,
+            scheduled: own?.times.offBlockScheduled ?? eobt,
+            start: off - 15 * 60, stop: on + 20 * 60,
+            reference: Airports.entry(code: plan.departure)?.position)
+    }
+
+    /// The plan's flight trajectory from FR24 or OpenSky, when no antenna
+    /// recorded it: saved with the other data, and shown.
+    func fetchTrack(_ plan: FlightPlan, from source: TrackFetch.Source) async {
+        let key = "\(plan.id) \(source.rawValue)"
+        guard !trackFetching.contains(key), let request = trackRequest(plan) else { return }
+        trackFetching.insert(key)
+        defer { trackFetching.remove(key) }
+        let activity = beginActivity("\(plan.callsign) \(plan.departure)–\(plan.destination) trajectory (\(source.rawValue))")
+        let outcome = await TrackFetch.fetch(request, from: source)
+        let format = Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+        let now = Date().formatted(format) + "Z"
+        switch outcome {
+        case .fetched(let url, let count, let last):
+            endActivity(activity)
+            let unit = source == .opensky ? "messages" : "points"
+            let until = last.map { " until " + Date(timeIntervalSince1970: $0).formatted(format) + "Z" } ?? ""
+            trackNote[plan.id] = "\(source.rawValue): \(count) \(unit)\(until) · \(now)"
+            add([url])
+        case .notFound(let message):
+            endActivity(activity, error: message)
+            trackNote[plan.id] = "\(source.rawValue): \(message) · \(now)"
+        case .failed(let message):
+            endActivity(activity, error: message)
+            trackNote[plan.id] = "\(source.rawValue) failed: \(message) · \(now)"
+        }
+    }
+
     func fetchPlan(for flight: OwnFlight, refresh: Bool = false) async {
         guard planStatus[flight.id]?.phase != .fetching else { return }
         var status = planStatus[flight.id] ?? PlanStatus(phase: .fetching, date: Date())
@@ -1330,7 +1444,7 @@ final class AppState {
     }
 
     /// Moves the map onto these points.
-    private func frame(_ points: [LatLon]) {
+    func frame(_ points: [LatLon]) {
         guard !points.isEmpty else { return }
         // Mean of the unit vectors: also right across the antimeridian or a pole.
         var x = 0.0, y = 0.0, z = 0.0
@@ -1340,6 +1454,11 @@ final class AppState {
         }
         let center = LatLon(latitude: atan2(z, (x * x + y * y).squareRoot()) * 180 / .pi, longitude: atan2(y, x) * 180 / .pi)
         let extent = 2 * (points.map { Geo.distance($0, center) }.max() ?? 0)
+        requestedFocus = MapFocus(id: UUID(), center: center, extent: extent, frame: true)
+    }
+
+    /// Frames this much (metres) around a point.
+    func frame(around center: LatLon, extent: Double) {
         requestedFocus = MapFocus(id: UUID(), center: center, extent: extent, frame: true)
     }
 

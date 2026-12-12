@@ -8,6 +8,7 @@ struct HistorySection: View {
     @AppStorage("sidebar.history.expanded") private var expanded = false
     @State private var openYears: Set<Int> = []
     @State private var query = ""
+    @State private var showsMapSettings = false
 
     var body: some View {
         Section {
@@ -15,6 +16,25 @@ struct HistorySection: View {
                 if state.isScanningHistory {
                     ProgressView().controlSize(.mini)
                 } else if expanded {
+                    // The trips of the filter (all without one) bundled on
+                    // the map; clicked again, taken off.
+                    if let all = state.history {
+                        Button {
+                            if state.historyMap != nil {
+                                state.closeHistoryMap()
+                            } else {
+                                let filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty
+                                state.showHistoryMap(History.filter(all, query).flatMap(\.entries), aroundHere: !filtering)
+                            }
+                        } label: {
+                            Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
+                                .foregroundStyle(state.historyMap != nil ? Color.accentColor : Color.primary)
+                        }
+                        .buttonStyle(.borderless)
+                        .help(state.historyMap != nil ? "Take the trips off the map"
+                              : query.trimmingCharacters(in: .whitespaces).isEmpty ? "All the trips on the map, bundled"
+                              : "The matching trips on the map, bundled")
+                    }
                     Button {
                         state.scanHistory()
                     } label: {
@@ -39,6 +59,7 @@ struct HistorySection: View {
                                 .foregroundStyle(.secondary)
                             Button {
                                 query = ""
+                                state.closeHistoryMap()
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                             }
@@ -51,6 +72,34 @@ struct HistorySection: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .padding(.leading, 6)
+                    if state.historyMap != nil || state.historyMapStatus != nil {
+                        HStack(spacing: 4) {
+                            Image(systemName: "map")
+                            Text(state.historyMapStatus ?? "")
+                                .lineLimit(1)
+                            Spacer()
+                            Button {
+                                showsMapSettings.toggle()
+                            } label: {
+                                Image(systemName: "slider.horizontal.3")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Bundling and drawing settings")
+                            .popover(isPresented: $showsMapSettings, arrowEdge: .trailing) {
+                                HistoryMapSettingsView(settings: $state.historyMapSettings)
+                            }
+                            Button {
+                                state.closeHistoryMap()
+                            } label: {
+                                Image(systemName: "xmark")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Take the trips off the map")
+                        }
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .padding(.leading, 6)
+                    }
                     ForEach(years) { year in
                         yearRow(year, filtering: filtering)
                         // While filtering, the matching trips are shown at once.
