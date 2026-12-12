@@ -155,4 +155,59 @@ enum B2BFetch {
             }
         }
     }
+
+    /// What NM says of an ATFM regulation: why, where, when, at what rate
+    /// (`atmlab b2b regulation ID DAY`, live NM B2B).
+    struct RegulationInfo: Sendable, Equatable, Decodable {
+        var id: String
+        /// WEATHER, ATC_CAPACITY, AERODROME_CAPACITY…
+        var reason: String?
+        var remark: String?
+        /// GROUND_DELAY…
+        var type: String?
+        var state: String?
+        var location: String?
+        var description: String?
+        /// The aerodrome it protects.
+        var protected: String?
+        /// "yyyy-MM-dd HH:mm", UTC.
+        var wef: String?
+        var unt: String?
+        var rates: [Rate] = []
+
+        struct Rate: Sendable, Equatable, Decodable {
+            var wef: String?
+            var unt: String?
+            /// Flights per hour.
+            var rate: Int?
+        }
+    }
+
+    /// Nil when NM does not know it, or cannot be reached. `day`:
+    /// "yyyy-MM-dd".
+    static func regulation(_ id: String, day: String) async -> RegulationInfo? {
+        guard let uv else { return nil }
+        let process = Process()
+        process.executableURL = uv
+        process.currentDirectoryURL = project
+        process.arguments = ["run", "-q", "--project", project.path, "atmlab", "b2b", "regulation", id, day]
+        process.environment = environment
+        let output = Pipe()
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        return await withCheckedContinuation { continuation in
+            process.terminationHandler = { process in
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                continuation.resume(returning: process.terminationStatus == 0
+                    ? try? JSONDecoder().decode(RegulationInfo.self, from: data) : nil)
+            }
+            do {
+                try process.run()
+            } catch {
+                process.terminationHandler = nil
+                continuation.resume(returning: nil)
+            }
+        }
+    }
 }

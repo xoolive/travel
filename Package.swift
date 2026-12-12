@@ -41,11 +41,14 @@ let package = Package(
             sources: ["Uplink1030.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        // DuckDB's C API, from Homebrew: the cache of trip trajectories.
+        .systemLibrary(name: "CDuckDB", path: "Sources/CDuckDB"),
         .executableTarget(
             name: "Travel",
-            dependencies: [.product(name: "libzstd", package: "zstd"), "Datalink", "Uplink1030", "VoraciousFFI"],
+            dependencies: [.product(name: "libzstd", package: "zstd"), "Datalink", "Uplink1030", "VoraciousFFI", "CDuckDB"],
             path: "Sources/Travel",
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [.unsafeFlags(["-L/opt/homebrew/lib"])]
         ),
         .testTarget(
             name: "TravelTests",

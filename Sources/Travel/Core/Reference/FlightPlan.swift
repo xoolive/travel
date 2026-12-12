@@ -24,6 +24,9 @@ struct FlightPlan: Sendable, Equatable, Identifiable {
     var exemptFromRegulations = false
     /// Changes of the regulation over the flight's life, oldest first.
     var regulationHistory: [RegulationChange] = []
+    /// Every CTOT NM gave the flight, oldest first (the first, when it was
+    /// regulated; then each revision, the regulation the same or not).
+    var ctotHistory: [CTOTChange] = []
     /// The file it was read from.
     var url: URL?
 
@@ -82,6 +85,13 @@ struct FlightPlan: Sendable, Equatable, Identifiable {
         var at: String
         var from: String?
         var to: String?
+        var ctot: String?
+    }
+
+    struct CTOTChange: Sendable, Equatable {
+        /// When NM gave it, "yyyy-MM-dd HH:mm:ss".
+        var at: String
+        /// Nil: the slot was cancelled.
         var ctot: String?
     }
 
@@ -199,7 +209,15 @@ struct FlightPlan: Sendable, Equatable, Identifiable {
         }
         // The timeline keeps every change NM made to the flight.
         var history: [RegulationChange] = []
+        var ctots: [CTOTChange] = []
         for entry in root["timeline"] as? [[String: Any]] ?? [] {
+            let at = String((entry["timestamp"] as? String ?? "").prefix(19))
+            if let initial = entry["initial"] as? [String: Any], let ctot = initial["ctot"] as? String {
+                ctots.append(CTOTChange(at: at, ctot: ctot))
+            }
+            if let change = (entry["changes"] as? [String: Any])?["ctot"] as? [String: Any] {
+                ctots.append(CTOTChange(at: at, ctot: change["to"] as? String))
+            }
             // Regulated from the first version: the initial state, not a change.
             if let initial = entry["initial"] as? [String: Any], let to = initial["regulation"] as? String {
                 history.append(RegulationChange(
@@ -229,6 +247,7 @@ struct FlightPlan: Sendable, Equatable, Identifiable {
             regulation: regulation,
             exemptFromRegulations: flight["exemptedFromRegulations"] as? Bool ?? false,
             regulationHistory: history,
+            ctotHistory: ctots,
             url: url
         )
     }

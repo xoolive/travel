@@ -42,11 +42,18 @@ enum Airac {
         return reference + (first + Double(number - 1)) * period
     }
 
-    /// The latest AIRAC_* folder under ~/Documents/data/airac.
+    /// The latest AIRAC_* folder under ~/Documents/data/airac holding data:
+    /// its AIXM zips, or an index already cached (the zips may be gone). A
+    /// folder still empty (a cycle being downloaded) is passed over.
     static var folder: URL? {
         let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/airac")
         let names = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
-        return names.filter { $0.hasPrefix("AIRAC_") }.sorted().last.map { base.appendingPathComponent($0) }
+        return names.filter { $0.hasPrefix("AIRAC_") }.sorted().reversed().lazy
+            .map { base.appendingPathComponent($0) }
+            .first { folder in
+                FileManager.default.fileExists(atPath: folder.appendingPathComponent("DesignatedPoint.BASELINE.zip").path)
+                    || FileManager.default.fileExists(atPath: cache.appendingPathComponent("\(folder.lastPathComponent).json").path)
+            }
     }
 
     private static let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]

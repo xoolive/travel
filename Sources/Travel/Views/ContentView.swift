@@ -54,6 +54,24 @@ struct ContentView: View {
                     }
                     .transition(.opacity)
                 }
+                // An airport of the history map: its statistics.
+                if let code = state.selectedHistoryAirport {
+                    HStack {
+                        Spacer()
+                        HistoryAirportCard(
+                            stats: AirportStats(code: code, trips: state.historyMapEntries,
+                                                cancelled: state.historyMapCancelled, events: state.historyMapEvents,
+                                                since: state.historyMapFirstYear),
+                            scope: "\(state.historyMapEntries.count) trips on the map",
+                            filter: state.historyAirportFilter,
+                            toggle: { state.toggleHistoryAirportFlights(departures: $0) },
+                            toggleRunway: { state.toggleHistoryAirportRunway($0, departures: $1) }
+                        ) { state.closeHistoryAirport() }
+                            .frame(width: 330)
+                            .floatingPanel(corner: 14)
+                    }
+                    .transition(.opacity)
+                }
                 // A station: what is known of it, and what was received from it.
                 if let navaid = state.selectedNavaidItem {
                     HStack {

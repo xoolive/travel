@@ -22,6 +22,7 @@ struct MapPane: View {
             mineNote: state.mineNote,
             centerline: state.mineAlignment?.ongoing == true ? state.mineCenterline : [],
             aurora: state.showsAurora ? state.aurora : nil,
+            historyMap: state.historyMap,
             navaids: state.showsNavaids ? state.navaids : [],
             selectedNavaid: state.selectedNavaid,
             myLocation: state.myLocationMode == .off ? nil : state.here,
@@ -35,7 +36,8 @@ struct MapPane: View {
             onSelect: { state.selectedID = $0 },
             onHoverRadar: { state.hoveredInterrogators = $0 },
             onSelectRadar: { state.selectedRadar = state.selectedRadar == $0 ? nil : $0 },
-            onSelectNavaid: { state.selectNavaid(state.selectedNavaid == $0 ? nil : $0) }
+            onSelectNavaid: { state.selectNavaid(state.selectedNavaid == $0 ? nil : $0) },
+            onSelectHistoryAirport: { state.selectHistoryAirport($0) }
         )
     }
 

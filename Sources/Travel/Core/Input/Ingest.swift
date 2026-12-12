@@ -116,7 +116,12 @@ final class Builder {
         // Set by readers of other sources (Flightradar24), not by jet1090.
         if let registration = text(message, "registration") { series[i].info.registration = registration }
         if let typecode = text(message, "typecode") { series[i].info.typecode = typecode }
-        if message["df"] as? String == "18" { series[i].info.isVehicle = true }
+        // DF18 sent by the target itself (ADS-B without transponder): a
+        // ground vehicle. TIS-B and ADS-R are aircraft relayed by the ground
+        // (OpenSky's downloads have them).
+        if message["df"] as? String == "18", (message["tisb"] as? String)?.hasPrefix("ADSB_ES_NT") ?? true {
+            series[i].info.isVehicle = true
+        }
         // The strongest reception of this message, among receivers.
         if let metadata = message["metadata"] as? NSArray {
             let levels = metadata.compactMap { (($0 as? NSDictionary)?["rssi"] as? NSNumber)?.doubleValue }

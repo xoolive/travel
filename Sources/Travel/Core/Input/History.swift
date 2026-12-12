@@ -183,6 +183,8 @@ enum History {
     /// - a flight number or callsign, by its start ("AF", "KLM62"), or
     ///   anywhere when it has digits ("1300").
     /// Empty: everything.
+    /// The joker that matches every trip.
+
     static func filter(_ years: [Year], _ query: String) -> [Year] {
         let words = query.uppercased().split(whereSeparator: { " -–—>→/".contains($0) }).map(String.init)
         guard !words.isEmpty, words.count <= 2 else { return words.isEmpty ? years : [] }

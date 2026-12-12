@@ -53,6 +53,35 @@ enum Countries {
         }
     }()
 
+    /// Flags by country name, as the registers name them.
+    private static let flags: [String: String] = {
+        guard let url = Bundle.main.url(forResource: "patterns", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let document = try? JSONDecoder().decode(Document.self, from: data)
+        else { return [:] }
+        var result: [String: String] = [:]
+        for register in document.registers {
+            result[register.country.lowercased()] = register.flag
+            for category in register.categories ?? [] {
+                if let country = category.country, let flag = category.flag { result[country.lowercased()] = flag }
+            }
+        }
+        return result
+    }()
+
+    /// The flag of a country by its English name (as airports.json gives
+    /// it): the registers', else from the region code of that name.
+    static func flag(country: String) -> String? {
+        if let flag = flags[country.lowercased()] { return flag }
+        let english = Locale(identifier: "en_US")
+        guard let region = Locale.Region.isoRegions.first(where: {
+            english.localizedString(forRegionCode: $0.identifier)?.lowercased() == country.lowercased()
+        }), region.identifier.count == 2 else { return nil }
+        return String(String.UnicodeScalarView(region.identifier.unicodeScalars.compactMap {
+            Unicode.Scalar(127_397 + $0.value)
+        }))
+    }
+
     static func lookup(icao24: String, registration: String?) -> (country: String, flag: String)? {
         guard let address = UInt32(icao24, radix: 16),
               let range = ranges.first(where: { address >= $0.start && address <= $0.end })
