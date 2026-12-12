@@ -26,11 +26,18 @@ enum B2BFetch {
         return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/code/atmlab")
     }
 
-    /// Where the files go: `TRAVEL_B2B_DIR`, else the home folder (where
-    /// the atmlab TUI saves them when started there).
+    /// Where the files go: `TRAVEL_B2B_DIR`, else the data folder's
+    /// `b2b/<year>/` (the year of departure, UTC), where the History finds
+    /// them; created when missing.
     static func directory(for flight: OwnFlight) -> URL {
-        ProcessInfo.processInfo.environment["TRAVEL_B2B_DIR"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-            ?? FileManager.default.homeDirectoryForCurrentUser
+        directory(year: Calendar.utc.component(.year, from: Date(timeIntervalSince1970: flight.departure)))
+    }
+
+    static func directory(year: Int) -> URL {
+        let url = ProcessInfo.processInfo.environment["TRAVEL_B2B_DIR"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
+            ?? History.folder.appendingPathComponent("b2b/\(year)")
+        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
     }
 
     /// uv, looked up where it is usually installed: an app started from the
@@ -98,9 +105,9 @@ enum B2BFetch {
     /// The same for a plan already loaded: downloaded again into the folder
     /// it came from.
     static func refresh(_ plan: FlightPlan) async -> Outcome {
-        let directory = plan.url?.deletingLastPathComponent()
-            ?? ProcessInfo.processInfo.environment["TRAVEL_B2B_DIR"].map { URL(fileURLWithPath: ($0 as NSString).expandingTildeInPath) }
-            ?? FileManager.default.homeDirectoryForCurrentUser
+        let year = eobtFormat.date(from: plan.eobt).map { Calendar.utc.component(.year, from: $0) }
+            ?? Calendar.utc.component(.year, from: Date())
+        let directory = plan.url?.deletingLastPathComponent() ?? directory(year: year)
         return await fetch(
             callsign: plan.callsign, departure: plan.departure, destination: plan.destination,
             eobt: plan.eobt, directory: directory, refresh: true,

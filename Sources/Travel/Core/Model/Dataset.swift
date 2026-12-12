@@ -264,6 +264,10 @@ final class Dataset {
                 series.append(item)
                 if item.kind == .aircraft { identify(series.count - 1) }
             }
+            // Flightradar24 received live: shown where nothing is heard.
+            if isLive, !item.external.isEmpty || !item.externalChannels.isEmpty, let i = index[item.id] {
+                series[i].fillGapsLive()
+            }
         }
         revision += 1
     }
@@ -426,6 +430,32 @@ final class Dataset {
         return latest.values.sorted { $0.key < $1.key }
     }
 
+    /// Suffix of the second aircraft drawn where the other source
+    /// (Flightradar24) places a target away from its recorded position.
+    nonisolated static let alternateSuffix = "~fr24"
+
+    /// The targets of `entities` that the other source places elsewhere at
+    /// `t`, there: same identity, `alternateSuffix` on the id.
+    func alternates(of entities: [Entity], at t: Double) -> [Entity] {
+        entities.compactMap { entity in
+            guard let i = index[entity.id] else { return nil }
+            let alternate = series[i].alternate
+            guard !alternate.isEmpty else { return nil }
+            let after = Self.upperBound(alternate.count) { alternate[$0].t <= t }
+            guard after > 0, after < alternate.count else { return nil }
+            let a = alternate[after - 1], b = alternate[after]
+            guard b.t - a.t <= 120 else { return nil }
+            let from = LatLon(latitude: a.latitude, longitude: a.longitude), to = LatLon(latitude: b.latitude, longitude: b.longitude)
+            let here = Geo.interpolate(from, to, fraction: b.t > a.t ? (t - a.t) / (b.t - a.t) : 0)
+            var ghost = Entity(id: entity.id + Self.alternateSuffix, kind: entity.kind, name: entity.name, info: entity.info,
+                               latitude: here.latitude, longitude: here.longitude,
+                               values: entity.values, count: entity.count, firstSeen: entity.firstSeen, lastSeen: entity.lastSeen)
+            ghost.externalPosition = true
+            if Geo.distance(from, to) > 50 { ghost.values[Channel.track.rawValue] = Geo.bearing(from, to) }
+            return ghost
+        }
+    }
+
     /// Targets heard from within their timeout before `t`.
     /// `around`: targets known only from datalink reports (Airframes relays
     /// the whole world) are left out when their last report is farther than
@@ -500,6 +530,7 @@ final class Dataset {
                 }
             }
         }
+        segments += alternateTrack(series[i].alternate, of: id, until: t)
         // Minutes above the turbulence threshold are drawn over the track.
         for minute in turbulence(for: id) where minute.qualifies && minute.start <= t {
             let from = Self.upperBound(positions.count) { positions[$0].t < minute.start }
@@ -510,6 +541,23 @@ final class Dataset {
                 mark: minute.isTurbulent ? .turbulent : .aboveThreshold
             ))
         }
+        return segments
+    }
+
+    /// The other source's track where it disagrees with the recording, in
+    /// runs (a new one after two minutes without a point).
+    private func alternateTrack(_ alternate: [Position], of id: String, until t: Double) -> [TrackSegment] {
+        let count = Self.upperBound(alternate.count) { alternate[$0].t <= t }
+        var segments: [TrackSegment] = []
+        var run: [TrackPoint] = []
+        for p in alternate[..<count] {
+            if let last = run.last, p.t - last.timestamp > 120 {
+                if run.count > 1 { segments.append(TrackSegment(points: run, isGap: false, isAlternate: true)) }
+                run = []
+            }
+            run.append(TrackPoint(timestamp: p.t, latitude: p.latitude, longitude: p.longitude))
+        }
+        if run.count > 1 { segments.append(TrackSegment(points: run, isGap: false, isAlternate: true)) }
         return segments
     }
 

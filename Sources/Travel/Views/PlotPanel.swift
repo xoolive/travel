@@ -7,6 +7,8 @@ enum PlotGroup: String, CaseIterable, Identifiable {
     case speed = "Speed (kt)"
     case verticalRate = "Vertical rate (ft/min)"
     case directions = "Directions"
+    /// Shown with another source (Flightradar24) to compare positions with.
+    case position = "Position vs Flightradar24 (NM)"
 
     var id: String { rawValue }
 
@@ -175,13 +177,21 @@ struct PlotStack: View {
             if content.lines.contains(where: { $0.id == "Roll" }) {
                 content.secondary = SecondaryAxis(ticks: [0, 180, 360]) { String(format: "%.0f°", $0 / 4 - 45) }
             }
+        case .position:
+            // NACp 0...11 drawn on a 0...110 scale, by the offset.
+            if let offset = line("Offset", .externalOffset, .pink) {
+                content.lines = [offset, line("NACp", .nacp, .gray, points: true) { $0 * 10 }].compactMap { $0 }
+                if content.lines.count > 1 {
+                    content.secondary = SecondaryAxis(ticks: [0, 50, 90, 110]) { String(format: "NACp %.0f", $0 / 10) }
+                }
+            }
         }
 
         let values = content.lines.flatMap { $0.points.map(\.v) }
         if group == .directions {
             content.domain = 0...360
         } else if let low = values.min(), let high = values.max() {
-            let top = content.secondary == nil ? high : max(high, 600)
+            let top = content.secondary == nil ? high : max(high, group == .position ? 110 : 600)
             let bottom = group == .verticalRate ? low : min(0, low)
             let margin = max(1, (top - bottom) * 0.05)
             content.domain = (bottom - (bottom < 0 ? margin : 0))...(top + margin)

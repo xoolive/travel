@@ -375,3 +375,74 @@ extension Calendar {
         return calendar
     }()
 }
+
+/// Where a file's data comes from: one badge each in History and in the
+/// Recordings cards. Raw frames and pickles count as the ADS-B (or
+/// OpenSky) they were decoded from.
+enum Provenance: String, CaseIterable, Sendable {
+    case adsb = "ADS-B"
+    case opensky = "OpenSky"
+    case flightradar24 = "FR24"
+    case plan = "B2B"
+    case vdl2 = "VDL2"
+    case airframes = "Airframes"
+    case uplink = "Uplink"
+    case ais = "AIS"
+    case strava = "Strava"
+
+    var order: Int { Self.allCases.firstIndex(of: self) ?? 0 }
+
+    /// Sources of the same kind share theirs: aircraft positions (an
+    /// airplane), datalink (an antenna).
+    var symbol: String {
+        switch self {
+        case .adsb, .opensky, .flightradar24: "airplane"
+        case .plan: "doc.text"
+        case .vdl2, .airframes: "antenna.radiowaves.left.and.right"
+        case .uplink: "scope"
+        case .ais: "ferry"
+        case .strava: "figure.walk"
+        }
+    }
+
+    var help: String {
+        switch self {
+        case .adsb: "ADS-B recorded on board (jet1090)"
+        case .opensky: "ADS-B downloaded from OpenSky"
+        case .flightradar24: "Flightradar24: saved live, or its playback downloaded"
+        case .plan: "Flight plan from NM B2B"
+        case .vdl2: "VDL2 and ACARS received on board"
+        case .airframes: "Datalink messages relayed by Airframes.io"
+        case .uplink: "1030 MHz interrogations (uplink) recorded on board"
+        case .ais: "AIS recorded on board (ship162)"
+        case .strava: "Strava activity"
+        }
+    }
+
+    /// From the file's folder and name.
+    init(_ url: URL) {
+        let name = url.lastPathComponent.lowercased()
+        let folders = Set(url.deletingLastPathComponent().pathComponents.map { $0.lowercased() })
+        if Flightradar24.isExport(url) || folders.contains("flightradar24") {
+            self = .flightradar24
+        } else if Strava.isExport(url) {
+            self = .strava
+        } else if folders.contains("b2b") || FlightPlan.isPlan(url) {
+            self = .plan
+        } else if name.contains("airframes") {
+            self = .airframes
+        } else if folders.contains("vdl2") || name.contains("vdl2") || name.contains("acars") {
+            self = .vdl2
+        } else if folders.contains("uplink1030") || name.contains("uplink") {
+            self = .uplink
+        } else if folders.contains("ais") || name.contains("ship162") {
+            self = .ais
+        } else {
+            self = name.contains("opensky") ? .opensky : .adsb
+        }
+    }
+}
+
+extension History.File {
+    var provenance: Provenance { Provenance(url) }
+}

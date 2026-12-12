@@ -34,6 +34,17 @@ struct ClockBar: View {
                 }
                 .buttonStyle(.plain)
                 .keyboardShortcut(.space, modifiers: [])
+                if state.canGoLive {
+                    Button(action: state.goLive) {
+                        Text("LIVE")
+                            .font(.caption.weight(.bold))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 3)
+                            .background(Color.gray.opacity(0.4), in: Capsule())
+                    }
+                    .buttonStyle(.plain)
+                    .help("Back to the live view (⌘L)")
+                }
             }
 
             Slider(

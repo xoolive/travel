@@ -65,6 +65,10 @@ struct LiveSource: Identifiable, Codable, Hashable {
         /// Airframes.io's websocket, decoded by datalink's library; its
         /// token is in the keychain.
         case airframes
+        /// Flightradar24's live feed, polled around the user's flights and
+        /// the selected aircraft; the account from fr24's configuration or
+        /// the keychain.
+        case flightradar24
     }
 
     var isDevice: Bool { device != nil }
@@ -107,6 +111,10 @@ extension LiveSource {
     /// airframes://?radius=<km>&record=off|kept|everything (the Airframes.io
     /// websocket, with the token from the keychain).
     init?(url text: String) {
+        if text.hasPrefix("fr24:") || text.hasPrefix("flightradar24:") {
+            self.init(name: "Flightradar24", address: "flightradar24.com", channels: "", service: .flightradar24)
+            return
+        }
         if text.hasPrefix("airframes:") {
             // airframes://?radius=300&record=off
             let items = URLComponents(string: text)?.queryItems ?? []

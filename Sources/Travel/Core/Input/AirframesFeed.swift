@@ -48,6 +48,15 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
         set { lock.withLock { _center = newValue } }
     }
 
+    private var _followed: Set<String> = []
+    /// Addresses always kept, whatever the radius: the aircraft followed,
+    /// whose messages often come without a position (and its position may
+    /// be known from another source only). Set from any thread.
+    var followed: Set<String> {
+        get { lock.withLock { _followed } }
+        set { lock.withLock { _followed = newValue } }
+    }
+
     init(
         source: LiveSource,
         onStatus: @escaping @Sendable (LiveFeed.Status) -> Void,
@@ -186,6 +195,7 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
         let here = position(row["flight"] as? [String: Any]) ?? position(row)
         if let address, let here { lastSeen[address] = here }
         guard radius > 0, let center else { return true }
+        if let address, followed.contains(address) { return true }
         guard let at = here ?? address.flatMap({ lastSeen[$0] }) else { return false }
         return Geo.distance(at, center) <= radius
     }

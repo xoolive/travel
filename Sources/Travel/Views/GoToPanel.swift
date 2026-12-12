@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// "Go to airport" (⇧⌘G): type an ICAO or IATA code, or part of a name,
+/// "Go to airport" (⌘G): type an ICAO or IATA code, or part of a name,
 /// pick with the arrows, Return zooms on it, Escape closes.
 struct GoToPanel: View {
     let state: AppState

@@ -24,6 +24,7 @@ dependencies = [
 [[package]]
 name = "acars"
 version = "0.4.0"
+source = "git+https://github.com/xoolive/datalink?tag=v0.4.0#61b1a7f1fcbfe1ecd8daf586fc956d621075f9c2"
 dependencies = [
  "base64",
  "deku",
@@ -527,6 +528,7 @@ dependencies = [
 [[package]]
 name = "datalink"
 version = "0.4.0"
+source = "git+https://github.com/xoolive/datalink?tag=v0.4.0#61b1a7f1fcbfe1ecd8daf586fc956d621075f9c2"
 dependencies = [
  "acars",
  "chrono",
@@ -540,6 +542,7 @@ dependencies = [
 [[package]]
 name = "datalink-ffi"
 version = "0.4.0"
+source = "git+https://github.com/xoolive/datalink?tag=v0.4.0#61b1a7f1fcbfe1ecd8daf586fc956d621075f9c2"
 dependencies = [
  "acars",
  "datalink",
@@ -581,6 +584,7 @@ dependencies = [
 [[package]]
 name = "desperado"
 version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "async-compression",
  "biquad",
@@ -1318,6 +1322,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 [[package]]
 name = "rs-hackrf"
 version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "nusb",
  "thiserror",
@@ -1327,6 +1332,7 @@ dependencies = [
 [[package]]
 name = "rs-rtl"
 version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "nusb",
  "thiserror",
@@ -1336,6 +1342,7 @@ dependencies = [
 [[package]]
 name = "rs-spy"
 version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "num-complex",
  "nusb",
@@ -1346,6 +1353,7 @@ dependencies = [
 [[package]]
 name = "rs1030"
 version = "0.1.0"
+source = "git+https://github.com/xoolive/uplink1030?rev=4ca5af6964eddbb07b31a40b020ce089c85c557e#4ca5af6964eddbb07b31a40b020ce089c85c557e"
 dependencies = [
  "deku",
  "num-complex",
@@ -1973,6 +1981,7 @@ dependencies = [
 [[package]]
 name = "uplink1030-ffi"
 version = "0.1.0"
+source = "git+https://github.com/xoolive/uplink1030?rev=4ca5af6964eddbb07b31a40b020ce089c85c557e#4ca5af6964eddbb07b31a40b020ce089c85c557e"
 dependencies = [
  "desperado",
  "futures",
@@ -2002,6 +2011,7 @@ dependencies = [
 [[package]]
 name = "voracious"
 version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "biquad",
  "chrono",
@@ -2024,6 +2034,7 @@ dependencies = [
 [[package]]
 name = "voracious-ffi"
 version = "0.6.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
 dependencies = [
  "desperado",
  "rs-rtl",

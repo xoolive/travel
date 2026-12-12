@@ -106,8 +106,29 @@ enum Flightradar24 {
             if let squawk = point["squawk"] as? String, squawk != "0" { message["squawk"] = squawk }
             if let callsign = flight.callsign { message["callsign"] = callsign }
             flight.messages.append(message)
+            if let values = ems(point["ems"] as? [String: Any]) { flight.messages.append(values) }
         }
         return flight
+    }
+
+    /// Enhanced Mode S values (Comm-B: BDS 4,0, 5,0, 6,0) of a track point
+    /// of the playback JSON, at their own time (`ts`, often a few seconds
+    /// off the position's), as the channels jet1090's names fill. QNH, FMS
+    /// altitude, autopilot modes, wind and temperature have no channel yet.
+    private static func ems(_ ems: [String: Any]?) -> NSMutableDictionary? {
+        guard let ems, let t = (ems["ts"] as? NSNumber)?.doubleValue else { return nil }
+        func number(_ key: String) -> Double? { (ems[key] as? NSNumber)?.doubleValue }
+        let message = NSMutableDictionary()
+        if let ias = number("ias") { message["IAS"] = ias }
+        if let tas = number("tas") { message["TAS"] = tas }
+        // Thousandths: 784 for M0.784.
+        if let mach = number("mach") { message["Mach"] = mach / 1000 }
+        if let mcp = number("mcp"), mcp > 0 { message["selected_mcp"] = mcp }
+        if let heading = number("heading") { message["heading"] = heading }
+        if let roll = number("rollAngle") { message["roll"] = roll }
+        guard message.count > 0 else { return nil }
+        message["timestamp"] = t
+        return message
     }
 
     // MARK: CSV

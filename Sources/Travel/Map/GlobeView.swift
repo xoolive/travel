@@ -202,6 +202,11 @@ struct GlobeView: NSViewRepresentable {
         var historyHoverCard: PassThroughHostingView<HistoryTripCard>?
         var historyHighlight: HistoryHighlight?
         var historyHovered: Int?
+        /// The selected aircraft's track as drawn, and what of it is emphasized.
+        var shownTrack: [TrackSegment] = []
+        var shownRecorded: [TrackPoint] = []
+        var trackEmphasis: MKPolyline?
+        var emphasized: String?
 
         var planLines: [MKPolyline] = []
         var surfaces: [String: [AirportLayout.Surface]] = [:]
@@ -308,7 +313,7 @@ struct GlobeView: NSViewRepresentable {
                     // Rebuilt only when it changes: this runs for every
                     // target on every tick.
                     let shown = annotation.summary
-                    if shown.name != entity.name || shown.flag != entity.info.flag
+                    if !annotation.isAlternate, shown.name != entity.name || shown.flag != entity.info.flag
                         || shown.registration != entity.info.registration || shown.typecode != entity.info.typecode {
                         annotation.summary = HoverCard.Content(
                             name: entity.name, flag: entity.info.flag, registration: entity.info.registration,
@@ -444,6 +449,7 @@ struct GlobeView: NSViewRepresentable {
             annotation.iconKey = key
             view.image = icon(for: key)
             view.zPriority = annotation.id == selectedID ? .max : .defaultUnselected
+            view.alphaValue = annotation.isAlternate ? 0.55 : 1
             return view
         }
 
@@ -510,6 +516,12 @@ struct GlobeView: NSViewRepresentable {
                 renderer.lineWidth = 1.8
                 renderer.lineDashPattern = [6, 4]
                 renderer.strokeColor = NSColor.systemYellow.withAlphaComponent(0.85)
+            }
+            // The counterpart of a hovered disagreeing stretch.
+            if line.title == Self.emphasisTitle || line.title == Self.emphasisDashedTitle {
+                renderer.lineWidth = 5
+                renderer.strokeColor = NSColor(calibratedRed: 1, green: 0.93, blue: 0.45, alpha: 1)
+                if line.title == Self.emphasisDashedTitle { renderer.lineDashPattern = [8, 5] }
             }
             if line.title == Self.stravaTitle {
                 renderer.strokeColor = NSColor(cgColor: Self.stravaColor) ?? .systemOrange
