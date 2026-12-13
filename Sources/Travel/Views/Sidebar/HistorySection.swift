@@ -59,7 +59,6 @@ struct HistorySection: View {
                                 .foregroundStyle(.secondary)
                             Button {
                                 query = ""
-                                state.closeHistoryMap()
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                             }
@@ -136,6 +135,9 @@ struct HistorySection: View {
         }
         .onChange(of: expanded, initial: true) { _, open in
             if open, state.history == nil { state.scanHistory() }
+        }
+        .onChange(of: query) { _, query in
+            if let history = state.history { state.filterHistoryMap(history, query: query) }
         }
     }
 

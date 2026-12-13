@@ -421,11 +421,16 @@ final class AppState {
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var loading: Task<Void, Never>?
 
-    init() {
+    init(startServices: Bool = true, historyMapDefaults: UserDefaults? = .standard,
+         historyMapWorkers: HistoryMapWorkers = .background) {
+        self.historyMapDefaults = historyMapDefaults
+        self.historyMapWorkers = historyMapWorkers
+        historyMapSettings = historyMapDefaults.map(HistoryMapSettings.load(from:)) ?? HistoryMapSettings()
         // A chosen CSV table is read in the background; jet1090's meanwhile.
         let database = AircraftDatabase(source: .jet1090)
         self.database = database
         liveDataset = Dataset(name: "Live", isLive: true, database: database)
+        guard startServices else { return }
         if let path = UserDefaults.standard.string(forKey: Self.databaseKey) {
             useDatabase(.file(URL(fileURLWithPath: path)))
         }
@@ -1277,10 +1282,13 @@ final class AppState {
     var historyAirportFilter: HistoryAirportFilter?
     /// The airport whose statistics are shown (ICAO, else the code given).
     var selectedHistoryAirport: String?
-    var historyMapSettings = HistoryMapSettings.load() {
+    var historyMapSettings: HistoryMapSettings {
         didSet { if historyMapSettings != oldValue { historyMapSettingsChanged(from: oldValue) } }
     }
-    var historyMapTask: Task<Void, Never>?
+    let historyMapDefaults: UserDefaults?
+    let historyMapWorkers: HistoryMapWorkers
+    @ObservationIgnored var historyMapLoadTask: Task<Void, Never>?
+    @ObservationIgnored var historyMapBundleTask: Task<Void, Never>?
 
     /// Reads Flighty and the data folder again.
     func scanHistory() {

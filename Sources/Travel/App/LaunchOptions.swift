@@ -294,9 +294,7 @@ extension ContentView {
             print("history map: \(entries.count) trips")
             fflush(stdout)
             state.showHistoryMap(entries, aroundHere: options[i + 1].trimmingCharacters(in: .whitespaces).isEmpty)
-            while state.historyMapTask != nil, state.historyMapStatus?.contains("great circles") != true {
-                try? await Task.sleep(for: .milliseconds(500))
-            }
+            await state.waitForHistoryMap()
             print("history map: \(state.historyMapStatus ?? "")")
             fflush(stdout)
             // --history-airport CODE: its statistics card.

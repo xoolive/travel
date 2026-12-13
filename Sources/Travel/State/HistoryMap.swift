@@ -29,13 +29,28 @@ struct HistoryMapSettings: Sendable, Codable, Equatable {
 
     private static let key = "historyMapSettings"
 
-    static func load() -> HistoryMapSettings {
-        UserDefaults.standard.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) } ?? Self()
+    static func load(from defaults: UserDefaults) -> HistoryMapSettings {
+        defaults.data(forKey: key).flatMap { try? JSONDecoder().decode(Self.self, from: $0) } ?? Self()
     }
 
-    func save() {
-        if let data = try? JSONEncoder().encode(self) { UserDefaults.standard.set(data, forKey: Self.key) }
+    func save(to defaults: UserDefaults) {
+        if let data = try? JSONEncoder().encode(self) { defaults.set(data, forKey: Self.key) }
     }
+}
+
+/// Heavy work runs off the main actor. The owning tasks decide whether a
+/// completed read or bundle still belongs to the displayed map.
+struct HistoryMapWorkers: Sendable {
+    var read: @Sendable (HistoryTraces.Request) async -> TraceStore.Trace?
+    var bundle: @Sendable ([[LatLon]], Bundling.Settings) async -> Bundling.Result
+
+    static let background = Self(
+        read: { request in
+            await Task.detached(priority: .userInitiated) { HistoryTraces.trace(request) }.value
+        },
+        bundle: { traces, settings in
+            await Task.detached(priority: .userInitiated) { Bundling.bundle(traces, settings: settings) }.value
+        })
 }
 
 /// Trips of the history drawn together: their trajectories bundled into
@@ -91,15 +106,39 @@ extension AppState {
     /// `aroundHere`: the map centred on the Mac rather than framing them
     /// (all the trips: the world).
     func showHistoryMap(_ entries: [History.Entry], aroundHere: Bool = false) {
-        historyMapTask?.cancel()
+        replaceHistoryMapTrips(with: entries)
+        let airports = historyMap?.airports ?? []
+        if aroundHere, let here = myPosition {
+            frame(around: here, extent: 2_500_000)
+        } else {
+            frame(airports.map(\.position))
+        }
+    }
+
+    /// Follow the sidebar search while the map is open. Wait for typing to
+    /// pause before loading and bundling another set, without moving the camera.
+    func filterHistoryMap(_ years: [History.Year], query: String) {
+        guard historyMap != nil else { return }
+        cancelHistoryMapWork()
+        historyMapLoadTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(250))
+            guard let self, !Task.isCancelled else { return }
+            self.historyMapLoadTask = nil
+            self.replaceHistoryMapTrips(with: History.filter(years, query).flatMap(\.entries))
+        }
+    }
+
+    private func replaceHistoryMapTrips(with entries: [History.Entry]) {
+        cancelHistoryMapWork()
         let trips = entries.filter { !$0.isCancelled }
-        guard !trips.isEmpty else { return closeHistoryMap() }
         historyMapEntries = trips
         historyMapCancelled = entries.filter(\.isCancelled)
         historyMapEvents = [:]
         historyMapParts = [:]
         selectedHistoryAirport = nil
         historyAirportFilter = nil
+        composeHistoryMap()
+        guard !trips.isEmpty else { return scheduleHistoryMapBundle() }
         let requests = trips.map { entry in
             HistoryTraces.Request(
                 id: entry.id, files: entry.files,
@@ -109,20 +148,15 @@ extension AppState {
                 ends: Self.ends(entry).map { [$0.0, $0.1] } ?? [],
                 origin: entry.origin.map(AirportStats.key), destination: entry.destination.map(AirportStats.key))
         }
-        composeHistoryMap()
-        let airports = historyMap?.airports ?? []
-        if aroundHere, let here = myPosition {
-            frame(around: here, extent: 2_500_000)
-        } else {
-            frame(airports.map(\.position))
-        }
         historyMapStatus = "Reading trajectories · 0/\(trips.count)"
 
-        historyMapTask = Task { [weak self] in
+        let read = historyMapWorkers.read
+        historyMapLoadTask = Task { [weak self] in
             var parts: [String: HistoryMapPart] = [:], events: [String: [FlightEvent]] = [:]
             for (n, request) in requests.enumerated() {
-                if Task.isCancelled { return }
-                let trace = await Task.detached(priority: .userInitiated) { HistoryTraces.trace(request) }.value
+                guard !Task.isCancelled else { return }
+                let trace = await read(request)
+                guard !Task.isCancelled else { return }
                 if let trace {
                     // The airborne part bundled; the taxiing drawn as it is.
                     let air = zip(trace.points, trace.ground).filter { !$0.1 }.map(\.0)
@@ -131,11 +165,12 @@ extension AppState {
                 }
                 self?.historyMapStatus = "Reading trajectories · \(n + 1)/\(requests.count)"
             }
-            guard let self, !Task.isCancelled else { return }
+            guard let self else { return }
+            self.historyMapLoadTask = nil
             self.historyMapEvents = events
             self.historyMapParts = parts
             self.composeHistoryMap()
-            await self.bundleHistoryMap()
+            self.scheduleHistoryMapBundle()
         }
     }
 
@@ -247,49 +282,66 @@ extension AppState {
         return found.values.sorted { $0.count > $1.count }
     }
 
-    /// Bundles the trajectories shown again, with the current settings.
-    func bundleHistoryMap() async {
-        guard var map = historyMap, !map.traces.isEmpty else {
-            historyMapStatus = historyMap.map { "\($0.circles.count) great circles" }
+    /// Bundle the current drawing's trajectories independently of trace loading.
+    private func scheduleHistoryMapBundle(after delay: Duration? = nil) {
+        historyMapBundleTask?.cancel()
+        historyMapBundleTask = nil
+        // The load will compose and bundle once, with the settings then in effect.
+        guard historyMapLoadTask == nil, let map = historyMap else { return }
+        let traces = map.traces
+        guard !traces.isEmpty else {
+            historyMapStatus = map.trips == 0 ? "No matching trips" : "\(map.circles.count) great circles"
             return
         }
-        let settings = historyMapSettings
-        historyMapStatus = "Bundling \(map.traces.count) trajectories…"
-        let traces = map.traces
-        let started = Date()
-        let bundled = await Task.detached(priority: .userInitiated) { Bundling.bundle(traces, settings: settings.bundling) }.value
-        // Settings changed meanwhile: that bundling is done again.
-        guard historyMapSettings == settings, historyMap?.id == map.id else { return }
-        map.id = UUID()
-        map.traced = bundled
-        map.settings = settings
-        historyMap = map
-        let seconds = Date().timeIntervalSince(started)
-        historyMapStatus = "\(traces.count) trajectories, \(map.circles.count) great circles · bundled in \(String(format: "%.1f", seconds)) s"
+        let settings = historyMapSettings.bundling
+        let bundle = historyMapWorkers.bundle
+        historyMapBundleTask = Task { [weak self] in
+            if let delay { try? await Task.sleep(for: delay) }
+            guard !Task.isCancelled else { return }
+            self?.historyMapStatus = "Bundling \(traces.count) trajectories…"
+            let started = ContinuousClock.now
+            let bundled = await bundle(traces, settings)
+            guard let self, !Task.isCancelled, var map = self.historyMap else { return }
+            // Drawing-only edits did not invalidate this computation. Attach it
+            // to the current drawing, without restoring a stale settings snapshot.
+            map.id = UUID()
+            map.traced = bundled
+            self.historyMap = map
+            let elapsed = started.duration(to: .now).components
+            let seconds = Double(elapsed.seconds) + Double(elapsed.attoseconds) * 1e-18
+            self.historyMapStatus = "\(traces.count) trajectories, \(map.circles.count) great circles · bundled in \(String(format: "%.1f", seconds)) s"
+            self.historyMapBundleTask = nil
+        }
     }
 
-    /// The settings changed: bundled again if the bundling did, else drawn again.
-    func historyMapSettingsChanged(from old: HistoryMapSettings) {
-        historyMapSettings.save()
-        guard var map = historyMap else { return }
-        if old.bundling != historyMapSettings.bundling {
-            historyMapTask?.cancel()
-            historyMapTask = Task { [weak self] in
-                // While a slider moves: once it rests.
-                try? await Task.sleep(for: .milliseconds(250))
-                guard !Task.isCancelled else { return }
-                await self?.bundleHistoryMap()
-            }
-        } else {
-            map.id = UUID()
-            map.settings = historyMapSettings
-            historyMap = map
+    /// Used by the command-line history map before selecting an airport.
+    func waitForHistoryMap() async {
+        while !Task.isCancelled, let task = historyMapLoadTask ?? historyMapBundleTask {
+            await task.value
         }
+    }
+
+    /// Drawing settings take effect immediately; pause before rebundling while a slider moves.
+    func historyMapSettingsChanged(from old: HistoryMapSettings) {
+        if let historyMapDefaults { historyMapSettings.save(to: historyMapDefaults) }
+        guard var map = historyMap else { return }
+        map.id = UUID()
+        map.settings = historyMapSettings
+        historyMap = map
+        if old.bundling != historyMapSettings.bundling {
+            scheduleHistoryMapBundle(after: .milliseconds(250))
+        }
+    }
+
+    private func cancelHistoryMapWork() {
+        historyMapLoadTask?.cancel()
+        historyMapLoadTask = nil
+        historyMapBundleTask?.cancel()
+        historyMapBundleTask = nil
     }
 
     func closeHistoryMap() {
-        historyMapTask?.cancel()
-        historyMapTask = nil
+        cancelHistoryMapWork()
         historyMap = nil
         historyMapStatus = nil
         historyMapEntries = []
@@ -366,11 +418,8 @@ extension AppState {
     /// The map of the trips shown now, bundled again.
     private func regroupHistoryMap() {
         guard historyMap != nil else { return }
-        // Still reading: the map is composed at the end.
-        guard historyMapTask == nil || !historyMapParts.isEmpty else { return composeHistoryMap() }
-        historyMapTask?.cancel()
         composeHistoryMap()
-        historyMapTask = Task { [weak self] in await self?.bundleHistoryMap() }
+        scheduleHistoryMapBundle()
     }
 
     private static func greatCircle(_ ends: (LatLon, LatLon)) -> [LatLon] {
