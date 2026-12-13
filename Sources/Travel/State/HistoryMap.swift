@@ -66,14 +66,18 @@ struct HistoryMap: Sendable {
     /// The simplified trajectories, in the order of `traced`: drawn as they
     /// are once zoomed in.
     var traces: [[LatLon]] = []
-    /// The taxiing, as received (surface positions): runs of it.
-    var ground: [[LatLon]] = []
-    /// What hovering a line shows: the trajectories' trips (in the order
-    /// of `traces`), then the great circles'.
+    /// The taxiing, as received (surface positions), with its trip identity.
+    var ground: [GroundRun] = []
+    /// What hovering a line shows: airborne traces, great circles, then trips with only taxiing.
     var lines: [Line] = []
     /// The airports of the trips, the busiest first.
     var airports: [Airport]
     var settings = HistoryMapSettings()
+
+    struct GroundRun: Sendable {
+        var tripID: String
+        var points: [LatLon]
+    }
 
     /// A trip, as hovering its line shows it.
     struct Line: Sendable, Equatable {
@@ -105,8 +109,11 @@ extension AppState {
     /// trajectories read (once, then kept in DuckDB) and bundled.
     /// `aroundHere`: the map centred on the Mac rather than framing them
     /// (all the trips: the world).
-    func showHistoryMap(_ entries: [History.Entry], aroundHere: Bool = false) {
-        replaceHistoryMapTrips(with: entries)
+    func showHistoryMap(_ years: [History.Year], query: String? = nil, aroundHere: Bool = false) {
+        historyMapYears = years
+        if let query { historyQuery = query }
+        applyHistoryMapSearch()
+        guard selectedHistoryAirport == nil else { return }
         let airports = historyMap?.airports ?? []
         if aroundHere, let here = myPosition {
             frame(around: here, extent: 2_500_000)
@@ -115,17 +122,35 @@ extension AppState {
         }
     }
 
-    /// Follow the sidebar search while the map is open. Wait for typing to
-    /// pause before loading and bundling another set, without moving the camera.
-    func filterHistoryMap(_ years: [History.Year], query: String) {
+    /// Follow the sidebar search while the map is open, once typing pauses.
+    /// A complete airport code focuses the airport; other searches leave the camera alone.
+    func setHistoryQuery(_ query: String) {
+        guard historyQuery != query else { return }
+        historyQuery = query
         guard historyMap != nil else { return }
+        if let history { historyMapYears = history }
         cancelHistoryMapWork()
         historyMapLoadTask = Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(250))
             guard let self, !Task.isCancelled else { return }
             self.historyMapLoadTask = nil
-            self.replaceHistoryMapTrips(with: History.filter(years, query).flatMap(\.entries))
+            self.applyHistoryMapSearch()
         }
+    }
+
+    func refreshHistoryMapSearch(using years: [History.Year]) {
+        guard historyMap != nil else { return }
+        historyMapYears = years
+        applyHistoryMapSearch()
+    }
+
+    private func applyHistoryMapSearch() {
+        let result = History.Search(historyQuery).result(in: historyMapYears)
+        let airport = result.airport
+        let oldAirport = selectedHistoryAirport
+        if airport != oldAirport { historyAirportFilter = airport.map { HistoryAirportFilter(code: $0) } }
+        replaceHistoryMapTrips(with: result.years.flatMap(\.entries))
+        if let airport, airport != oldAirport { focus(airport: airport) }
     }
 
     private func replaceHistoryMapTrips(with entries: [History.Entry]) {
@@ -135,8 +160,6 @@ extension AppState {
         historyMapCancelled = entries.filter(\.isCancelled)
         historyMapEvents = [:]
         historyMapParts = [:]
-        selectedHistoryAirport = nil
-        historyAirportFilter = nil
         composeHistoryMap()
         guard !trips.isEmpty else { return scheduleHistoryMapBundle() }
         let requests = trips.map { entry in
@@ -195,8 +218,9 @@ extension AppState {
     /// trajectories (to bundle again), else great circles.
     private func composeHistoryMap() {
         let trips = shownTrips
-        var circles: [[LatLon]] = [], traces: [[LatLon]] = [], ground: [[LatLon]] = []
-        var traced: [HistoryMap.Line] = [], circled: [HistoryMap.Line] = []
+        var circles: [[LatLon]] = [], traces: [[LatLon]] = []
+        var ground: [HistoryMap.GroundRun] = []
+        var traced: [HistoryMap.Line] = [], circled: [HistoryMap.Line] = [], groundOnly: [HistoryMap.Line] = []
         for entry in trips {
             let part = historyMapParts[entry.id]
             if let air = part?.airborne {
@@ -207,11 +231,14 @@ extension AppState {
                 var line = line(entry)
                 line.circle = true
                 circled.append(line)
+            } else if let part, !part.ground.isEmpty {
+                groundOnly.append(line(entry))
             }
-            ground += part?.ground ?? []
+            ground += (part?.ground ?? []).map { HistoryMap.GroundRun(tripID: entry.id, points: $0) }
         }
         historyMap = HistoryMap(trips: trips.count, circles: circles, traces: traces, ground: ground,
-                                lines: traced + circled, airports: Self.airports(trips), settings: historyMapSettings)
+                                lines: traced + circled + groundOnly, airports: Self.airports(trips),
+                                settings: historyMapSettings)
     }
 
     private static let lineDate: DateFormatter = {
@@ -238,7 +265,7 @@ extension AppState {
         let holdings = events.filter { $0.kind == .holding }.count
         if holdings > 0 { runways.append("\(holdings) holding\(holdings == 1 ? "" : "s")") }
         return HistoryMap.Line(
-            id: entry.id, title: entry.title, route: "\(code(entry.origin)) → \(code(entry.destination))",
+            id: entry.id, title: entry.displayTitle, route: "\(code(entry.origin)) → \(code(entry.destination))",
             date: formatter.string(from: Date(timeIntervalSince1970: entry.date)),
             aircraft: aircraft.isEmpty ? nil : aircraft,
             runways: runways.isEmpty ? nil : runways.joined(separator: " · "))
@@ -348,27 +375,25 @@ extension AppState {
         historyMapCancelled = []
         historyMapEvents = [:]
         historyMapParts = [:]
-        selectedHistoryAirport = nil
+        historyMapYears = []
         historyAirportFilter = nil
     }
 
-    /// An airport of the history map clicked: its statistics, only its
-    /// flights on the map, framing it with its runways and taxiways
-    /// (OpenStreetMap); clicked again, closed.
+    /// Clicking an airport applies the same search as typing its code.
     func selectHistoryAirport(_ code: String) {
+        guard historyMap != nil else { return }
+        let code = AirportStats.key(code)
         guard selectedHistoryAirport != code else { return closeHistoryAirport() }
-        selectedHistoryAirport = code
-        historyAirportFilter = HistoryAirportFilter(code: code)
-        focus(airport: code)
-        regroupHistoryMap()
+        if let history { historyMapYears = history }
+        historyQuery = History.Search(historyQuery).replacingSubject(with: code)
+        applyHistoryMapSearch()
     }
 
-    /// The card closed: all the trips again.
+    /// Deselecting the airport restores all trips within the active years.
     func closeHistoryAirport() {
-        selectedHistoryAirport = nil
-        guard historyAirportFilter != nil else { return }
-        historyAirportFilter = nil
-        regroupHistoryMap()
+        guard selectedHistoryAirport != nil else { return }
+        historyQuery = History.Search(historyQuery).replacingSubject(with: "")
+        applyHistoryMapSearch()
     }
 
     /// The airport's departures (or arrivals) shown or hidden, with all

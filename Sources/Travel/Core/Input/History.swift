@@ -45,6 +45,9 @@ enum History {
         var date: Double
         /// Flight number (Flighty), else what the file names say.
         var title: String
+        var customTitle: String?
+        var displayTitle: String { customTitle ?? title }
+        var isAIS: Bool { files.contains { $0.kind == .ais } }
         var origin: String?
         var destination: String?
         var fromFlighty: Bool
@@ -96,7 +99,7 @@ enum History {
     }
 
     /// Blocking: reads Flighty and walks the folder.
-    static func scan(flights: [OwnFlight], folder: URL = folder) -> [Year] {
+    static func scan(flights: [OwnFlight], folder: URL = folder, aisNames: AISNames = .load()) -> [Year] {
         let files = listFiles(in: folder)
         // Where each flight's airports are, for comparing cities.
         var places: [String: (LatLon?, LatLon?)] = [:]
@@ -122,6 +125,11 @@ enum History {
         // after the local or UTC day) whose airports or number it names.
         var orphans: [Named] = []
         for file in files {
+            // AIS captures are trips in their own right, not Flighty attachments.
+            if file.file.kind == .ais {
+                orphans.append(file)
+                continue
+            }
             var best: (index: Int, distance: Int)?
             for (index, entry) in entries.enumerated() {
                 // File names carry the local day, as Flighty's dates do.
@@ -145,16 +153,18 @@ enum History {
         // The others, grouped by day and airports (or by the rest of the name).
         var groups: [String: Entry] = [:]
         for orphan in orphans {
-            let pair = orphan.airports.count >= 2 ? Array(orphan.airports.prefix(2)) : nil
-            let key = "\(orphan.day) " + (pair?.joined(separator: "-") ?? orphan.label)
+            let ais = orphan.file.kind == .ais
+            let pair = !ais && orphan.airports.count >= 2 ? Array(orphan.airports.prefix(2)) : nil
+            let kind = ais ? "ais" : "folder"
+            let key = "\(kind) \(orphan.day) " + (pair?.joined(separator: "-") ?? orphan.label)
             if groups[key] == nil {
-                groups[key] = Entry(id: "folder \(key)", date: Double(orphan.day) * 86400 + 43200,
-                                    title: orphan.number ?? (pair == nil ? orphan.label : ""),
+                let title = ais ? (orphan.label.isEmpty ? "AIS" : orphan.label) : orphan.number ?? (pair == nil ? orphan.label : "")
+                groups[key] = Entry(id: key, date: Double(orphan.day) * 86400 + 43200, title: title,
                                     origin: pair?[0], destination: pair?[1], fromFlighty: false, files: [])
             }
             groups[key]?.files.append(orphan.file)
             groups[key]?.callsigns.formUnion(orphan.callsigns)
-            if groups[key]?.title.isEmpty == true, let number = orphan.number { groups[key]?.title = number }
+            if !ais, groups[key]?.title.isEmpty == true, let number = orphan.number { groups[key]?.title = number }
         }
         // A cancelled flight was not flown: shown only when files tell about
         // it (a plan filed before), and marked so.
@@ -168,46 +178,11 @@ enum History {
                 }
             }
             entries[index].files.sort { ($0.kind.order, $0.url.lastPathComponent) < ($1.kind.order, $1.url.lastPathComponent) }
+            entries[index] = aisNames.applying(to: entries[index])
         }
         return Dictionary(grouping: entries, by: \.year)
             .map { Year(year: $0.key, entries: $0.value.sorted { $0.date > $1.date }) }
             .sorted { $0.year > $1.year }
-    }
-
-    // MARK: Filter
-
-    /// The trips matching what is typed, ignoring case:
-    /// - an airport by the start of its ICAO code ("LF": French airports,
-    ///   "LFBO") or by its IATA code ("TLS");
-    /// - a route, in its direction ("EHAM-LFBO", "LF ES", "AMS TLS");
-    /// - a flight number or callsign, by its start ("AF", "KLM62"), or
-    ///   anywhere when it has digits ("1300").
-    /// Empty: everything.
-    /// The joker that matches every trip.
-
-    static func filter(_ years: [Year], _ query: String) -> [Year] {
-        let words = query.uppercased().split(whereSeparator: { " -–—>→/".contains($0) }).map(String.init)
-        guard !words.isEmpty, words.count <= 2 else { return words.isEmpty ? years : [] }
-        func airport(_ code: String?, _ word: String) -> Bool {
-            guard let code, word.allSatisfy(\.isLetter) else { return false }
-            return code.hasPrefix(word) || (word.count == 3 && Airports.entry(code: code)?.iata == word)
-        }
-        func named(_ entry: Entry, _ word: String) -> Bool {
-            let names = [entry.title.uppercased()] + entry.callsigns.map { $0.uppercased() }
-            let letters = word.allSatisfy(\.isLetter)
-            return names.contains { letters ? $0.hasPrefix(word) : $0.contains(word) }
-        }
-        let matches: (Entry) -> Bool = { entry in
-            if words.count == 2 {
-                return (airport(entry.origin, words[0]) && airport(entry.destination, words[1]))
-                    || named(entry, words.joined())
-            }
-            return airport(entry.origin, words[0]) || airport(entry.destination, words[0]) || named(entry, words[0])
-        }
-        return years.compactMap { year in
-            let entries = year.entries.filter(matches)
-            return entries.isEmpty ? nil : Year(year: year.year, entries: entries)
-        }
     }
 
     // MARK: Files
@@ -232,6 +207,8 @@ enum History {
     private static let datePattern = #/^(\d{4})-?(\d{2})-?(\d{2})[_-]/#
 
     private static func listFiles(in folder: URL) -> [Named] {
+        // The directory enumerator can return resolved paths (e.g. /private/var on macOS).
+        let folder = folder.resolvingSymlinksInPath().standardizedFileURL
         let keys: [URLResourceKey] = [.isRegularFileKey]
         guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: keys,
                                                           options: [.skipsHiddenFiles])
@@ -291,7 +268,10 @@ enum History {
     /// What a file of the folder is, from where it is; nil for what is not
     /// a trip (OSM layouts, references, B2B raw replies kept beside plans).
     private static func kind(of url: URL, in folder: URL) -> File.Kind? {
-        let top = url.path.dropFirst(folder.path.count).split(separator: "/").first.map(String.init) ?? ""
+        let prefix = folder.path + "/"
+        let path = url.standardizedFileURL.path
+        guard path.hasPrefix(prefix) else { return nil }
+        let top = path.dropFirst(prefix.count).split(separator: "/").first.map(String.init) ?? ""
         let name = url.lastPathComponent.lowercased()
         switch top {
         case "rs1090": return .adsb

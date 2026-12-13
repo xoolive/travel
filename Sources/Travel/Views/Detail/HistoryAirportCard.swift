@@ -59,9 +59,7 @@ struct HistoryAirportCard: View {
                         if stats.years.count > 1 { histogram }
                         if !stats.takeoffRunways.isEmpty || !stats.landingRunways.isEmpty { runways }
                         punctuality
-                        if !stats.connections.isEmpty {
-                            section("Connections", stats.connections.prefix(12).map { (name($0.code), $0.count) }, columns: 3)
-                        }
+                        if !stats.connections.isEmpty { connections }
                         if !stats.airlines.isEmpty {
                             section("Airlines", stats.airlines.prefix(6).map { ($0.code, $0.count) }, columns: 3)
                         }
@@ -260,6 +258,27 @@ struct HistoryAirportCard: View {
             Text("\(Int((share * 100).rounded()))%")
                 .font(.callout.monospacedDigit())
                 .frame(width: 36, alignment: .trailing)
+        }
+    }
+
+    @ViewBuilder private var connections: some View {
+        let plotted = stats.connections.map { item -> AirportConnectionsRose.Destination? in
+            guard let origin = stats.airport, let airport = Airports.entry(code: item.code) else { return nil }
+            return AirportConnectionsRose.Destination(code: airport.iata ?? item.code, count: item.count,
+                                                      origin: origin.position, position: airport.position)
+        }
+        let destinations = plotted.compactMap { $0 }
+        if let origin = stats.airport, !destinations.isEmpty {
+            VStack(alignment: .leading, spacing: 4) {
+                heading("Connections")
+                AirportConnectionsRose(origin: origin.iata ?? stats.code, destinations: destinations)
+                let unmapped = zip(stats.connections, plotted).compactMap { item, point in
+                    point == nil ? (name(item.code), item.count) : nil
+                }
+                if !unmapped.isEmpty { section("Unmapped", Array(unmapped.prefix(12)), columns: 3) }
+            }
+        } else {
+            section("Connections", stats.connections.prefix(12).map { (name($0.code), $0.count) }, columns: 3)
         }
     }
 

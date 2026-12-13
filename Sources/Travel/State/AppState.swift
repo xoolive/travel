@@ -97,7 +97,7 @@ final class AppState {
         for item in sources {
             let group: RecordingGroup
             if let entry = recordingTrips[item.id] {
-                group = RecordingGroup(id: entry.id, title: entry.title,
+                group = RecordingGroup(id: entry.id, title: historyAISNames.applying(to: entry).displayTitle,
                                        route: entry.origin.flatMap { o in entry.destination.map { "\(o) → \($0)" } },
                                        date: entry.date, timeZone: entry.calendar.timeZone, items: [],
                                        plans: (tripPlans[entry.id] ?? []).filter { id in flightPlans.contains { $0.id == id } })
@@ -426,6 +426,7 @@ final class AppState {
         self.historyMapDefaults = historyMapDefaults
         self.historyMapWorkers = historyMapWorkers
         historyMapSettings = historyMapDefaults.map(HistoryMapSettings.load(from:)) ?? HistoryMapSettings()
+        historyAISNames = historyMapDefaults.map(History.AISNames.load(from:)) ?? History.AISNames()
         // A chosen CSV table is read in the background; jet1090's meanwhile.
         let database = AircraftDatabase(source: .jet1090)
         self.database = database
@@ -1266,7 +1267,11 @@ final class AppState {
 
     /// Past trips by year, newest first; nil until first scanned.
     private(set) var history: [History.Year]?
+    private var historyAISNames: History.AISNames
     private(set) var isScanningHistory = false
+    /// Sidebar search and the source of the open history map.
+    var historyQuery = ""
+    @ObservationIgnored var historyMapYears: [History.Year] = []
     /// The trips of the history filter, all on the map (HistoryMap.swift).
     var historyMap: HistoryMap?
     var historyMapStatus: String?
@@ -1281,7 +1286,7 @@ final class AppState {
     /// Only the flights of the airport whose card is open.
     var historyAirportFilter: HistoryAirportFilter?
     /// The airport whose statistics are shown (ICAO, else the code given).
-    var selectedHistoryAirport: String?
+    var selectedHistoryAirport: String? { historyAirportFilter?.code }
     var historyMapSettings: HistoryMapSettings {
         didSet { if historyMapSettings != oldValue { historyMapSettingsChanged(from: oldValue) } }
     }
@@ -1297,11 +1302,22 @@ final class AppState {
         let activity = beginActivity("History: reading Flighty and \(History.folder.lastPathComponent)/")
         Task {
             let years = await Task.detached(priority: .utility) {
-                History.scan(flights: Flighty.ownFlights(manual: true))
+                History.scan(flights: Flighty.ownFlights(manual: true), aisNames: History.AISNames())
             }.value
-            history = years
+            history = historyAISNames.applying(to: years)
             isScanningHistory = false
             endActivity(activity)
+        }
+    }
+
+    func renameAISTrip(_ entry: History.Entry, to name: String) {
+        guard entry.isAIS else { return }
+        historyAISNames.rename(entry, to: name)
+        if let historyMapDefaults { historyAISNames.save(to: historyMapDefaults) }
+        if let history {
+            let updated = historyAISNames.applying(to: history)
+            self.history = updated
+            refreshHistoryMapSearch(using: updated)
         }
     }
 
@@ -1320,8 +1336,8 @@ final class AppState {
         if readable.isEmpty {
             let reasons = Set(entry.problems.compactMap(\.problem)).sorted()
             loadError = entry.files.isEmpty
-                ? "Nothing in \(History.folder.path) about \(entry.title)."
-                : "Travel cannot read the files of \(entry.title) yet: " + reasons.joined(separator: "; ") + "."
+                ? "Nothing in \(History.folder.path) about \(entry.displayTitle)."
+                : "Travel cannot read the files of \(entry.displayTitle) yet: " + reasons.joined(separator: "; ") + "."
             return
         }
         for url in readable { recordingTrips[url.path] = entry }

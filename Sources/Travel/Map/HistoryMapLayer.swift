@@ -11,8 +11,8 @@ struct HistoryMapGeometry: Sendable {
         /// Colour class of each segment (streams).
         var classes: [UInt8]
         var bounds: CGRect
-        /// Its line in `HistoryMap.lines`; −1 for the taxiing.
-        var line: Int32 = -1
+        /// Its trip in `HistoryMap.lines`.
+        var line: Int32
     }
 
     /// Steps between the bundles (0) and the real trajectories (`mixes`).
@@ -44,14 +44,16 @@ struct HistoryMapGeometry: Sendable {
         }
         geometry.lines = map.lines
         geometry.bounds = geometry.circles.reduce(CGRect.null) { $0.union($1.bounds) }
-        // The taxiing grouped by the closest airport of the trips.
+        // Group taxiing by the closest airport for drawing, but keep the flight on each chunk.
+        let lineByTrip = Dictionary(map.lines.enumerated().map { ($0.element.id, $0.offset) },
+                                    uniquingKeysWith: { first, _ in first })
         var taxi: [String: [Chunk]] = [:]
         for run in map.ground {
-            guard let start = run.first else { continue }
+            guard let start = run.points.first, let line = lineByTrip[run.tripID] else { continue }
             let airport = map.airports.min { Geo.distance($0.position, start) < Geo.distance($1.position, start) }
             let key = airport.flatMap { Geo.distance($0.position, start) < 20_000 ? $0.code : nil }
                 ?? String(format: "%.1f,%.1f", start.latitude, start.longitude)
-            taxi[key, default: []] += chunks(mapPoints(run.map(Bundling.mercator)), classes: nil)
+            taxi[key, default: []] += chunks(mapPoints(run.points.map(Bundling.mercator)), classes: nil, line: line)
         }
         geometry.ground = taxi.values.map { chunks in
             (chunks.reduce(CGRect.null) { $0.union($1.bounds) }, chunks)
@@ -127,7 +129,7 @@ struct HistoryMapGeometry: Sendable {
         }
     }
 
-    private static func chunks(_ points: [CGPoint], classes: [UInt8]?, line: Int = -1) -> [Chunk] {
+    private static func chunks(_ points: [CGPoint], classes: [UInt8]?, line: Int) -> [Chunk] {
         guard points.count >= 2 else { return [] }
         var result: [Chunk] = []
         var start = 0
@@ -153,20 +155,38 @@ struct HistoryMapGeometry: Sendable {
     }
 }
 
-/// The trips of the history filter, drawn by one renderer: bundled streams
-/// coloured by the number of flights (light blue, teal, yellow, white, on a
-/// log scale up to a cap), relaxing into the real trajectories when
-/// zooming in; dashed great circles for the trips without a trace.
-///
-/// A new overlay for each geometry, put in place of the last once built:
-/// MapKit keeps the tiles it drew of an overlay, even asked to draw again.
+/// A settled zoom of the map view, not the zoom of a MapKit rendering tile.
+struct HistoryMapViewport: Equatable, Sendable {
+    static let groundFromZoom = 14.0
+
+    let mixStep: Int
+    let showsGround: Bool
+    /// Renew the overlay on zoom transitions even outside the mix range.
+    let band: Int
+
+    init(zoomScale: MKZoomScale, settings: HistoryMapSettings) {
+        let level = zoomScale.isFinite && zoomScale > 0
+            ? log2(Double(zoomScale)) + log2(HistoryMapGeometry.world / 256) : 0
+        let relaxed = max(0, min(1, (level - settings.bundledUntilZoom) / max(0.1, settings.relaxOverZooms)))
+        mixStep = Int((relaxed * Double(HistoryMapGeometry.mixes)).rounded())
+        showsGround = level >= Self.groundFromZoom
+        band = Int((2 * level).rounded(.down))
+    }
+}
+
+/// The history's bundled streams and great circles. Replace the overlay
+/// when the viewport changes, so MapKit cannot reuse tiles from another zoom.
 final class HistoryMapOverlay: NSObject, MKOverlay, @unchecked Sendable {
     let geometry: HistoryMapGeometry
+    let viewport: HistoryMapViewport
     /// The world: with only the bounds of the lines, MapKit loses the
     /// drawing when zooming out to the globe. Each tile looks only at the
     /// chunks crossing it.
     let boundingMapRect = MKMapRect.world
-    init(_ geometry: HistoryMapGeometry) { self.geometry = geometry }
+    init(_ geometry: HistoryMapGeometry, viewport: HistoryMapViewport) {
+        self.geometry = geometry
+        self.viewport = viewport
+    }
     let coordinate = CLLocationCoordinate2D(latitude: 0, longitude: 0)
 }
 
@@ -183,13 +203,6 @@ final class HistoryGroundOverlay: NSObject, MKOverlay, @unchecked Sendable {
 }
 
 final class HistoryGroundRenderer: MKOverlayRenderer {
-    /// Closer than this zoom level only.
-    static let fromZoom = 14.0
-
-    override func canDraw(_ mapRect: MKMapRect, zoomScale: MKZoomScale) -> Bool {
-        log2(Double(zoomScale) * HistoryMapGeometry.world / 256) >= Self.fromZoom
-    }
-
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         guard let overlay = overlay as? HistoryGroundOverlay else { return }
         let pixel = 1 / zoomScale
@@ -235,13 +248,6 @@ final class HistoryMapRenderer: MKOverlayRenderer {
 
     private static let casing = CGColor(gray: 0, alpha: 0.45)
 
-    /// 0 while bundled, `mixes` once relaxed into the real trajectories.
-    static func mixStep(_ zoomScale: MKZoomScale, _ settings: HistoryMapSettings) -> Int {
-        let zoom = log2(Double(zoomScale) * HistoryMapGeometry.world / 256)
-        let relaxed = max(0, min(1, (zoom - settings.bundledUntilZoom) / max(0.1, settings.relaxOverZooms)))
-        return Int((relaxed * Double(HistoryMapGeometry.mixes)).rounded())
-    }
-
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
         guard let overlay = overlay as? HistoryMapOverlay else { return }
         let geometry = overlay.geometry
@@ -273,7 +279,7 @@ final class HistoryMapRenderer: MKOverlayRenderer {
             context.restoreGState()
         }
 
-        let step = Self.mixStep(zoomScale, geometry.settings)
+        let step = overlay.viewport.mixStep
         guard step < geometry.streams.count else { return }
         let paths = (0..<HistoryMapGeometry.classes).map { _ in CGMutablePath() }
         for chunk in geometry.streams[step] where chunk.bounds.intersects(tile) {
@@ -364,28 +370,39 @@ extension GlobeView.Coordinator {
             await MainActor.run {
                 // Still the trips asked for.
                 guard self.historyMapShown == geometry.id else { return }
-                let overlay = HistoryMapOverlay(geometry)
-                map.addOverlay(overlay, level: .aboveRoads)
-                if let old = self.historyMapOverlay { map.removeOverlay(old) }
-                self.historyMapOverlay = overlay
-                // Above the airports' surfaces (also at road level, added later).
-                let ground = geometry.ground.map { HistoryGroundOverlay($0.chunks, bounds: $0.bounds) }
-                map.addOverlays(ground, level: .aboveLabels)
-                map.removeOverlays(self.historyGroundOverlays)
-                self.historyGroundOverlays = ground
+                self.installHistoryMap(geometry, on: map)
             }
         }
     }
 
-    /// The history map put in place again (new overlays, same geometry):
-    /// MapKit may stop drawing an overlay, never to ask again.
+    private func historyViewport(for geometry: HistoryMapGeometry, on map: MKMapView) -> HistoryMapViewport {
+        HistoryMapViewport(zoomScale: map.bounds.width / map.visibleMapRect.size.width, settings: geometry.settings)
+    }
+
+    /// Reinstall the same geometry after zooming, rather than asking MapKit
+    /// to redraw tiles that were rasterized for the previous view.
+    func refreshHistoryMapZoom(on map: MKMapView) {
+        guard let overlay = historyMapOverlay else { return }
+        let viewport = historyViewport(for: overlay.geometry, on: map)
+        guard viewport != overlay.viewport else { return }
+        installHistoryMap(overlay.geometry, on: map, viewport: viewport)
+    }
+
+    /// Style changes and new airport surfaces also need fresh overlays.
     func redrawHistoryMap(on map: MKMapView) {
-        guard let old = historyMapOverlay else { return }
-        let overlay = HistoryMapOverlay(old.geometry)
+        guard let geometry = historyMapOverlay?.geometry else { return }
+        installHistoryMap(geometry, on: map)
+    }
+
+    private func installHistoryMap(_ geometry: HistoryMapGeometry, on map: MKMapView, viewport: HistoryMapViewport? = nil) {
+        let viewport = viewport ?? historyViewport(for: geometry, on: map)
+        let overlay = HistoryMapOverlay(geometry, viewport: viewport)
+        hoverHistory(at: nil, on: map)
         map.addOverlay(overlay, level: .aboveRoads)
-        map.removeOverlay(old)
+        if let old = historyMapOverlay { map.removeOverlay(old) }
         historyMapOverlay = overlay
-        let ground = historyGroundOverlays.map { HistoryGroundOverlay($0.chunks, bounds: CGRect($0.boundingMapRect).insetBy(dx: 200, dy: 200)) }
+        // Only install the taxiing layers when they can be seen.
+        let ground = viewport.showsGround ? geometry.ground.map { HistoryGroundOverlay($0.chunks, bounds: $0.bounds) } : []
         map.addOverlays(ground, level: .aboveLabels)
         map.removeOverlays(historyGroundOverlays)
         historyGroundOverlays = ground

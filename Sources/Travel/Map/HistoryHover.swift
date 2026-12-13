@@ -11,6 +11,7 @@ final class HistoryHighlight: MKMultiPolyline {}
 struct HistoryTripCard: View {
     let line: HistoryMap.Line
     let others: Int
+    let onGround: Bool
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -25,8 +26,10 @@ struct HistoryTripCard: View {
             if let runways = line.runways {
                 Text(runways).font(.caption.monospaced()).foregroundStyle(.secondary)
             }
-            if line.circle {
-                Text("No trajectory: great circle").font(.caption2).foregroundStyle(.secondary)
+            if onGround {
+                Text("Taxiing").font(.caption2).foregroundStyle(.secondary)
+            } else if line.circle {
+                Text("No airborne trajectory: great circle").font(.caption2).foregroundStyle(.secondary)
             }
             if others > 0 {
                 Text("+\(others) other flight\(others == 1 ? "" : "s") here")
@@ -45,6 +48,61 @@ struct HistoryTripCard: View {
 /// Lets the mouse through to the map.
 final class PassThroughHostingView<Content: View>: NSHostingView<Content> {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
+}
+
+struct HistoryHoverHit {
+    struct Key: Equatable {
+        let line: Int
+        let onGround: Bool
+    }
+
+    let key: Key
+    let chunks: [HistoryMapGeometry.Chunk]
+    let others: Int
+}
+
+extension HistoryMapGeometry {
+    /// Nearest visible trip to a map point. Count flights, not their segments or layers.
+    func hoverHit(at point: CGPoint, zoomScale: MKZoomScale, viewport: HistoryMapViewport, pixelReach: Double) -> HistoryHoverHit? {
+        guard zoomScale.isFinite, zoomScale > 0 else { return nil }
+        let reach = pixelReach / zoomScale
+        let step = viewport.mixStep
+        let airborne = (step < streams.count ? streams[step] : []) + circles
+        let taxiing = viewport.showsGround
+            ? ground.filter { $0.bounds.insetBy(dx: -reach, dy: -reach).contains(point) }.flatMap(\.chunks)
+            : []
+
+        var nearest: [Int: (distance: Double, onGround: Bool)] = [:]
+        func search(_ chunks: [Chunk], onGround: Bool) {
+            for chunk in chunks where chunk.bounds.insetBy(dx: -reach, dy: -reach).contains(point) {
+                let line = Int(chunk.line)
+                guard lines.indices.contains(line) else { continue }
+                for (a, b) in zip(chunk.points, chunk.points.dropFirst()) {
+                    let distance = Self.distance(point, a, b)
+                    guard distance < reach else { continue }
+                    if let previous = nearest[line], previous.distance < distance
+                        || (previous.distance == distance && (previous.onGround || !onGround)) { continue }
+                    nearest[line] = (distance, onGround)
+                }
+            }
+        }
+        search(airborne, onGround: false)
+        search(taxiing, onGround: true)
+        guard let (line, hit) = nearest.min(by: { a, b in
+            if a.value.distance != b.value.distance { return a.value.distance < b.value.distance }
+            if a.value.onGround != b.value.onGround { return a.value.onGround }
+            return a.key < b.key
+        }) else { return nil }
+        let chunks = (hit.onGround ? taxiing : airborne).filter { Int($0.line) == line }
+        return HistoryHoverHit(key: .init(line: line, onGround: hit.onGround), chunks: chunks, others: nearest.count - 1)
+    }
+
+    private static func distance(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> Double {
+        let dx = b.x - a.x, dy = b.y - a.y
+        let l2 = dx * dx + dy * dy
+        let f = l2 > 0 ? max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0
+        return hypot(p.x - a.x - f * dx, p.y - a.y - f * dy)
+    }
 }
 
 extension GlobeView.Coordinator {
@@ -76,38 +134,21 @@ extension GlobeView.Coordinator {
     /// The line nearest `point` within reach, at the bundling step drawn
     /// now, and how many other lines are within reach.
     func hoverHistory(at point: CGPoint?, on map: MKMapView) {
-        guard let point, let geometry = historyMapOverlay?.geometry, map.bounds.contains(point),
+        guard let point, let overlay = historyMapOverlay, map.bounds.contains(point),
               !(map.hitTest(map.superview.map { map.convert(point, to: $0) } ?? point) is MKAnnotationView)
-        else { return showHistoryHover(nil, others: 0, on: map) }
+        else { return showHistoryHover(nil, on: map) }
         let zoomScale = map.bounds.width / map.visibleMapRect.size.width
-        let reach = Self.historyHoverReach / zoomScale
         let here = MKMapPoint(map.convert(point, toCoordinateFrom: map))
         let p = CGPoint(x: here.x, y: here.y)
-        let step = HistoryMapRenderer.mixStep(zoomScale, geometry.settings)
-        let chunks = (step < geometry.streams.count ? geometry.streams[step] : []) + geometry.circles
-        var nearest: [Int32: Double] = [:]
-        for chunk in chunks where chunk.line >= 0 && chunk.bounds.insetBy(dx: -reach, dy: -reach).contains(p) {
-            for (a, b) in zip(chunk.points, chunk.points.dropFirst()) {
-                let d = Self.distance(p, a, b)
-                if d < reach, d < nearest[chunk.line] ?? .infinity { nearest[chunk.line] = d }
-            }
+        guard let hit = overlay.geometry.hoverHit(at: p, zoomScale: zoomScale, viewport: overlay.viewport,
+                                                  pixelReach: Self.historyHoverReach) else {
+            return showHistoryHover(nil, on: map)
         }
-        guard let (line, _) = nearest.min(by: { $0.value < $1.value }), Int(line) < geometry.lines.count else {
-            return showHistoryHover(nil, others: 0, on: map)
-        }
-        let highlight = chunks.filter { $0.line == line }
-        showHistoryHover((Int(line), geometry.lines[Int(line)], highlight), others: nearest.count - 1, on: map, at: point)
+        showHistoryHover((hit, overlay.geometry.lines[hit.key.line]), on: map, at: point)
     }
 
-    private static func distance(_ p: CGPoint, _ a: CGPoint, _ b: CGPoint) -> Double {
-        let dx = b.x - a.x, dy = b.y - a.y
-        let l2 = dx * dx + dy * dy
-        let f = l2 > 0 ? max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / l2)) : 0
-        return hypot(p.x - a.x - f * dx, p.y - a.y - f * dy)
-    }
-
-    private func showHistoryHover(_ hovered: (index: Int, line: HistoryMap.Line, chunks: [HistoryMapGeometry.Chunk])?,
-                                  others: Int, on map: MKMapView, at point: CGPoint = .zero) {
+    private func showHistoryHover(_ hovered: (hit: HistoryHoverHit, line: HistoryMap.Line)?,
+                                  on map: MKMapView, at point: CGPoint = .zero) {
         guard let hovered else {
             historyHoverCard?.removeFromSuperview()
             historyHoverCard = nil
@@ -116,23 +157,24 @@ extension GlobeView.Coordinator {
             historyHovered = nil
             return
         }
-        // The line drawn over the others, once per trip hovered.
-        if historyHovered != hovered.index {
-            historyHovered = hovered.index
+        // Change the highlight when crossing between the taxiing and the airborne path of a trip.
+        if historyHovered != hovered.hit.key {
+            historyHovered = hovered.hit.key
             if let historyHighlight { map.removeOverlay(historyHighlight) }
-            let polylines = hovered.chunks.map { chunk in
+            let polylines = hovered.hit.chunks.map { chunk in
                 MKPolyline(points: chunk.points.map { MKMapPoint(x: $0.x, y: $0.y) }, count: chunk.points.count)
             }
             let highlight = HistoryHighlight(polylines)
             map.addOverlay(highlight, level: .aboveLabels)
             historyHighlight = highlight
         }
+        let content = HistoryTripCard(line: hovered.line, others: hovered.hit.others, onGround: hovered.hit.key.onGround)
         let card: PassThroughHostingView<HistoryTripCard>
         if let shown = historyHoverCard {
             card = shown
-            card.rootView = HistoryTripCard(line: hovered.line, others: others)
+            card.rootView = content
         } else {
-            card = PassThroughHostingView(rootView: HistoryTripCard(line: hovered.line, others: others))
+            card = PassThroughHostingView(rootView: content)
             map.addSubview(card)
             historyHoverCard = card
         }
