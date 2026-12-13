@@ -1,8 +1,8 @@
 """Download a flight's raw Mode S messages from the OpenSky Network (Trino,
 with pyopensky's saved login), when no antenna recorded it, and decode
-them with decode1090 as jet1090 would have.
+them with the rs1090 Python bindings.
 
-    uv run -q --project ~/Documents/code/pyopensky Resources/opensky_track.py \
+    uv run -q --project ~/Documents/code/pyopensky --extra rs1090 Resources/opensky_track.py \
         484cb7 1796620800 1796629200 --number KL1448 --origin LFBO --destination EHAM
 
 Every raw table of the aircraft between the two times (UTC, seconds):
@@ -18,17 +18,18 @@ the next time), so downloading again later only fetches what is missing.
 
 Writes `raw/<year>/<name>_opensky.jsonl.zst` (the frames) and, decoded,
 `rs1090/<year>/<name>_opensky.jsonl.zst`, name `<yyyyMMdd>_<number>_
-<origin>_<destination>`. decode1090: `TRAVEL_DECODE1090`, else the one
-built in ~/Documents/code/jet1090 (the version in development), else PATH.
+<origin>_<destination>`. Uses the departure airport as a CPR reference
+when known, and `zstd` for compression.
 
 Prints the decoded file's path, as JSON, on stdout. Exit codes: 3, OpenSky
-has nothing for the aircraft then; 4, OpenSky or decode1090 failed."""
+has nothing for the aircraft then; 4, download or decoding failed."""
 
 from __future__ import annotations
 
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -41,18 +42,65 @@ DATA = Path("~/Documents/data/travel").expanduser()
 CACHE = Path("~/Library/Caches/travel/opensky").expanduser()
 # An hour is complete in OpenSky's tables this long after it ends.
 SETTLED = timedelta(hours=3)
+MODE_S_HEX = re.compile(r"(?:[0-9a-f]{14}|[0-9a-f]{28})")
 
 
-def decoder() -> str:
-    for candidate in (
-        os.environ.get("TRAVEL_DECODE1090"),
-        str(Path("~/Documents/code/jet1090/target/release/decode1090").expanduser()),
-        shutil.which("decode1090"),
-    ):
-        if candidate and os.access(candidate, os.X_OK):
-            return candidate
-    print("decode1090 not found", file=sys.stderr)
-    sys.exit(4)
+def airport_reference(code: str) -> tuple[float, float] | None:
+    """Use Travel's bundled airport reference data, also beside this script in the repo."""
+    if not code:
+        return None
+    path = Path(__file__).with_name("airports.json")
+    with path.open() as handle:
+        for airport in json.load(handle):
+            if airport["icao"] == code.upper():
+                return float(airport["lat"]), float(airport["lon"])
+    return None
+
+
+def write_recordings(rows, raw: Path, decoded: Path, reference: tuple[float, float] | None) -> None:
+    import rs1090
+
+    with tempfile.TemporaryDirectory() as folder:
+        plain = Path(folder) / "raw.jsonl"
+        messages, timestamps, receptions = [], [], []
+        with plain.open("w") as handle:
+            for t, frame, sensors in rows:
+                # Preserve the unsigned sensor identifiers used by Travel recordings.
+                t = float(t)
+                metadata = [
+                    {"system_timestamp": float(s["mintime"]), "serial": int(s["serial"]) & 0xFFFFFFFF, "name": "opensky"}
+                    for s in json.loads(sensors or "[]")
+                    if s["mintime"]
+                ] or [{"system_timestamp": t, "serial": 0, "name": "opensky"}]
+                line = {"timestamp": t, "frame": frame, "metadata": metadata}
+                handle.write(json.dumps(line, separators=(",", ":")) + "\n")
+                # The bindings expect hexadecimal input. Retain malformed rows in the raw archive only.
+                if isinstance(frame, str) and MODE_S_HEX.fullmatch(frame.lower()):
+                    messages.append(frame.lower())
+                    timestamps.append(t)
+                    receptions.append(metadata)
+        subprocess.run(["zstd", "-q", "-f", "-19", str(plain), "-o", str(raw)], check=True)
+
+        # Decode the entire time-ordered stream in one call: CPR pairing spans Rust batches.
+        decoded_messages = rs1090.decode(messages, timestamps, reference=reference) if messages else []
+        if not decoded_messages:
+            raise ValueError("rs1090 decoded no Mode S messages; raw recording was kept")
+        # rs1090 drops undecodable frames but keeps the remaining order, timestamps and frame bytes.
+        # Match by both keys so a rejected frame cannot shift the next message's sensor metadata.
+        pending = iter(zip(timestamps, messages, receptions))
+        plain = Path(folder) / "decoded.jsonl"
+        with plain.open("w") as handle:
+            for message in decoded_messages:
+                for t, frame, metadata in pending:
+                    if (t, frame) == (message["timestamp"], message["frame"]):
+                        message["metadata"] = metadata
+                        break
+                else:
+                    raise ValueError("rs1090 returned a message out of input order")
+                handle.write(json.dumps(message, separators=(",", ":")) + "\n")
+        output = Path(folder) / "decoded.jsonl.zst"
+        subprocess.run(["zstd", "-q", "-f", str(plain), "-o", str(output)], check=True)
+        shutil.move(output, decoded)
 
 
 def receivers(value) -> list[dict]:
@@ -121,7 +169,6 @@ def main() -> None:
     start = datetime.fromtimestamp(options.start, timezone.utc)
     stop = datetime.fromtimestamp(options.stop, timezone.utc)
     now = datetime.now(timezone.utc)
-    decode1090 = decoder()
 
     # pyopensky and Trino print progress on stdout, which carries our result.
     stdout = os.dup(1)
@@ -154,6 +201,7 @@ def main() -> None:
     finally:
         sys.stdout.flush()
         os.dup2(stdout, 1)
+        os.close(stdout)
 
     frames = pd.concat(hours, ignore_index=True)
     frames = frames[(frames["mintime"] >= options.start) & (frames["mintime"] < options.stop)]
@@ -171,36 +219,16 @@ def main() -> None:
     raw.parent.mkdir(parents=True, exist_ok=True)
     decoded.parent.mkdir(parents=True, exist_ok=True)
 
-    with tempfile.TemporaryDirectory() as folder:
-        plain = Path(folder) / "raw.jsonl"
-        with plain.open("w") as handle:
-            for t, frame, sensors in zip(frames["mintime"], frames["rawmsg"], frames["sensors"]):
-                # OpenSky's serials are signed 32-bit integers; decode1090
-                # reads unsigned ones and skips the lines it cannot read.
-                metadata = [
-                    {"system_timestamp": float(s["mintime"]), "serial": int(s["serial"]) & 0xFFFFFFFF, "name": "opensky"}
-                    for s in json.loads(sensors or "[]")
-                    if s["mintime"]
-                ] or [{"system_timestamp": float(t), "serial": 0, "name": "opensky"}]
-                line = {"timestamp": float(t), "frame": frame, "metadata": metadata}
-                handle.write(json.dumps(line, separators=(",", ":")) + "\n")
-        subprocess.run(["zstd", "-q", "-f", "-19", str(plain), "-o", str(raw)], check=True)
-        output = Path(folder) / "decoded.jsonl.zst"
-        reference = options.origin or None
-        result = subprocess.run(
-            [decode1090, "file", str(plain), "--input-order=false", "--output", str(output)]
-            + (["--reference", reference] if reference else []),
-            capture_output=True, text=True,
-        )  # fmt: skip
-        if result.returncode != 0:
-            lines = [line for line in result.stderr.splitlines() if line.strip()]
-            print(f"decode1090: {lines[-1] if lines else result.returncode}", file=sys.stderr)
-            sys.exit(4)
-        shutil.move(output, decoded)
+    try:
+        rows = zip(frames["mintime"], frames["rawmsg"], frames["sensors"])
+        write_recordings(rows, raw, decoded, airport_reference(options.origin))
+    except (ImportError, OSError, ValueError, subprocess.CalledProcessError) as error:
+        print(f"OpenSky decoding: {error}", file=sys.stderr)
+        sys.exit(4)
 
     print(json.dumps({
         "flight": str(decoded), "raw": str(raw), "messages": len(frames),
-        "last": float(frames["mintime"].max()), "decoder": decode1090,
+        "last": float(frames["mintime"].max()), "decoder": "rs1090",
         "elapsed": round(time.process_time(), 1),
     }))  # fmt: skip
 

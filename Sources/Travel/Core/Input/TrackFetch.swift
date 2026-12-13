@@ -71,11 +71,11 @@ enum TrackFetch {
             var arguments = [icao24, String(Int(request.start)), String(Int(request.stop)),
                              "--origin", request.origin, "--destination", request.destination]
             if let number = request.number { arguments += ["--number", number] }
-            return await run("opensky_track", in: project("TRAVEL_PYOPENSKY", "pyopensky"), arguments)
+            return await run("opensky_track", in: project("TRAVEL_PYOPENSKY", "pyopensky"), arguments, extra: "rs1090")
         }
     }
 
-    private static func run(_ script: String, in project: URL, _ arguments: [String]) async -> Outcome {
+    private static func run(_ script: String, in project: URL, _ arguments: [String], extra: String? = nil) async -> Outcome {
         guard let uv = B2BFetch.uv else { return .failed("uv not found") }
         guard let path = Bundle.main.url(forResource: script, withExtension: "py") else {
             return .failed("\(script).py missing from the app")
@@ -88,8 +88,9 @@ enum TrackFetch {
                 .appendingPathComponent(".config").path
         }
         do {
+            let uvArguments = ["run", "-q", "--project", project.path] + (extra.map { ["--extra", $0] } ?? [])
             let output = try await CommandRunner.run(
-                uv, arguments: ["run", "-q", "--project", project.path, path.path] + arguments,
+                uv, arguments: uvArguments + [path.path] + arguments,
                 directory: project, environment: environment, timeout: .seconds(600))
             switch output.status {
             case 0:
