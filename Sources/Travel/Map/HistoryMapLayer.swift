@@ -68,7 +68,8 @@ struct HistoryMapGeometry: Sendable {
         // bundling: its offset (bundled − resampled) interpolated along the
         // distance flown, shrinking to nothing as the zoom relaxes it. The
         // shape stays the same from one zoom to the next.
-        let spacing = map.settings.bundling.spacing * 1000
+        // A new slider value may be waiting for its own bundle; use the stations in this result.
+        let spacing = result.spacing * 1000
         var lines: [(points: [Bundling.Point], offsets: [Bundling.Point], classes: [UInt8], line: Int)] = []
         for (t, trace) in map.traces.enumerated() where trace.count >= 2 {
             let seed = t < result.seed.count ? result.seed[t] : []

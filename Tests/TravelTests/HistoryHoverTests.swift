@@ -41,7 +41,7 @@ import Testing
     @Test func overlappingAirborneAndTaxiingPathsCountTheSameTripOnlyOnce() throws {
         let points = Self.taxiway
         let map = HistoryMap(trips: 1, circles: [],
-                             traced: Bundling.Result(seed: [], bundled: [], count: [], maxCount: 1),
+                             traced: Bundling.Result(spacing: 10, seed: [], bundled: [], count: [], maxCount: 1),
                              traces: [points], ground: [.init(tripID: "both", points: points)],
                              lines: [.init(id: "both", title: "AF12", route: "TLS → CDG", date: "Yesterday")], airports: [])
         let geometry = HistoryMapGeometry.build(map)
@@ -53,10 +53,29 @@ import Testing
         #expect(air.key.line == ground.key.line)
     }
 
+    @Test func drawingKeepsTheOldStationsWhileSpacingIsRecomputed() throws {
+        let trace = [2.0, 2.2, 2.4].map { LatLon(latitude: 45, longitude: $0) }
+        let spacing = 10.0
+        let seed = Bundling.resample(trace, spacing: spacing)
+        try #require(seed.count > 2)
+        var moved = seed
+        moved[1].y += 0.001
+        let result = Bundling.Result(spacing: spacing, seed: [seed], bundled: [moved],
+                                     count: [[1, 3, 5, 5]], maxCount: 5)
+        var map = HistoryMap(trips: 1, circles: [], traced: result, traces: [trace], airports: [])
+        let original = HistoryMapGeometry.build(map)
+        map.settings.bundling.spacing = 50
+        let pending = HistoryMapGeometry.build(map)
+
+        #expect(!original.streams[0].isEmpty)
+        #expect(pending.streams[0].map(\.points) == original.streams[0].map(\.points))
+        #expect(pending.streams[0].map(\.classes) == original.streams[0].map(\.classes))
+    }
+
     @Test func zoomingBackOutReinstallsTheBundledOverlay() throws {
         let points = Self.taxiway
         let history = HistoryMap(trips: 1, circles: [],
-                                 traced: Bundling.Result(seed: [], bundled: [], count: [], maxCount: 1),
+                                 traced: Bundling.Result(spacing: 10, seed: [], bundled: [], count: [], maxCount: 1),
                                  traces: [points], ground: [.init(tripID: "both", points: points)],
                                  lines: [.init(id: "both", title: "AF12", route: "TLS → CDG", date: "Yesterday")], airports: [])
         let geometry = HistoryMapGeometry.build(history)
