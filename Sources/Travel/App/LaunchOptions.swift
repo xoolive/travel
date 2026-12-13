@@ -261,7 +261,7 @@ extension ContentView {
                 print("\(year.year): \(year.entries.count)")
                 for entry in year.entries {
                     let kinds = entry.files.map { $0.kind.rawValue + ($0.isReadable ? "" : "!") }
-                    print("  \(Date(timeIntervalSince1970: entry.date).formatted(Date.FormatStyle(timeZone: entry.calendar.timeZone).year().month(.twoDigits).day(.twoDigits))) \(entry.title) "
+                    print("  \(Date(timeIntervalSince1970: entry.date).formatted(Date.FormatStyle(timeZone: entry.calendar.timeZone).year().month(.twoDigits).day(.twoDigits))) \(entry.displayTitle) "
                         + "\(entry.origin ?? "")-\(entry.destination ?? "") \(entry.fromFlighty ? "" : "[folder] ")"
                         + kinds.joined(separator: " "))
                     for file in entry.problems { problems[file.problem ?? "", default: 0] += 1 }
@@ -273,12 +273,12 @@ extension ContentView {
         }
         // --trip "yyyyMMdd NUMBER": open that trip of the History section.
         if let i = options.firstIndex(of: "--trip"), i + 1 < options.count {
-            let words = options[i + 1].split(separator: " ").map(String.init)
+            let words = options[i + 1].split(maxSplits: 1, whereSeparator: \.isWhitespace).map(String.init)
             let years = await Task.detached { History.scan(flights: Flighty.ownFlights(manual: true)) }.value
             let entry = years.flatMap(\.entries).first { entry in
                 let parts = entry.calendar.dateComponents([.year, .month, .day], from: Date(timeIntervalSince1970: entry.date))
                 let date = String(format: "%04d%02d%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
-                return words.first == date && (words.count < 2 || entry.title == words[1])
+                return words.first == date && (words.count < 2 || entry.displayTitle == words[1] || entry.title == words[1])
             }
             if let entry {
                 state.open(entry)
@@ -290,18 +290,18 @@ extension ContentView {
         // ("": all of them, around the Mac).
         if let i = options.firstIndex(of: "--history-map"), i + 1 < options.count {
             let years = await Task.detached { History.scan(flights: Flighty.ownFlights(manual: true)) }.value
-            let entries = History.filter(years, options[i + 1]).flatMap(\.entries)
-            print("history map: \(entries.count) trips")
+            let query = options[i + 1]
+            let count = History.filter(years, query).reduce(0) { $0 + $1.entries.count }
+            print("history map: \(count) trips")
             fflush(stdout)
-            state.showHistoryMap(entries, aroundHere: options[i + 1].trimmingCharacters(in: .whitespaces).isEmpty)
-            while state.historyMapTask != nil, state.historyMapStatus?.contains("great circles") != true {
-                try? await Task.sleep(for: .milliseconds(500))
-            }
+            state.showHistoryMap(years, query: query, aroundHere: query.trimmingCharacters(in: .whitespaces).isEmpty)
+            await state.waitForHistoryMap()
             print("history map: \(state.historyMapStatus ?? "")")
             fflush(stdout)
             // --history-airport CODE: its statistics card.
             if let k = options.firstIndex(of: "--history-airport"), k + 1 < options.count {
-                state.selectHistoryAirport(AirportStats.key(options[k + 1]))
+                let code = AirportStats.key(options[k + 1])
+                if state.selectedHistoryAirport != code { state.selectHistoryAirport(code) }
             }
         }
         // --time HH:MM[:SS]: pause at that UTC time on the recording's first day.

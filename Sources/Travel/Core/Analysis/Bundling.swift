@@ -31,6 +31,8 @@ enum Bundling {
     /// Trajectories resampled (`seed`), bundled (`bundled`), in Mercator
     /// units; `count[i][j]`: flights along segment j of trail i.
     struct Result: Sendable {
+        /// Kilometres between seed stations, except for the final segment.
+        let spacing: Double
         var seed: [[Point]]
         var bundled: [[Point]]
         var count: [[Int]]
@@ -210,7 +212,7 @@ enum Bundling {
             count.append(counts)
         }
         let bundled = seed.indices.map { t in Array(state[offsets[t]..<(offsets[t] + seed[t].count)]) }
-        return Result(seed: seed, bundled: bundled, count: count, maxCount: maxCount)
+        return Result(spacing: settings.spacing, seed: seed, bundled: bundled, count: count, maxCount: maxCount)
     }
 
     /// Points hashed in cells of `cellKm` at the equator; a query looks as

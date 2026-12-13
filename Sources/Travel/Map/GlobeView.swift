@@ -201,7 +201,7 @@ struct GlobeView: NSViewRepresentable {
         weak var trackedMap: MKMapView?
         var historyHoverCard: PassThroughHostingView<HistoryTripCard>?
         var historyHighlight: HistoryHighlight?
-        var historyHovered: Int?
+        var historyHovered: HistoryHoverHit.Key?
         /// The selected aircraft's track as drawn, and what of it is emphasized.
         var shownTrack: [TrackSegment] = []
         var shownRecorded: [TrackPoint] = []
@@ -598,6 +598,7 @@ struct GlobeView: NSViewRepresentable {
             // Once the camera has settled, not during a gesture.
             applyStyle(to: mapView)
             syncSurfaces(surfaces, on: mapView)
+            refreshHistoryMapZoom(on: mapView)
             hoverNavaid(nil, on: mapView)
             syncNavaids(on: mapView)
             // Aircraft left in place while out of view catch up.

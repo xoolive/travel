@@ -7,10 +7,13 @@ struct HistorySection: View {
     @Bindable var state: AppState
     @AppStorage("sidebar.history.expanded") private var expanded = false
     @State private var openYears: Set<Int> = []
-    @State private var query = ""
     @State private var showsMapSettings = false
+    @State private var showsAISRename = false
+    @State private var aisTripToRename: History.Entry?
+    @State private var aisTitle = ""
 
     var body: some View {
+        let query = state.historyQuery
         Section {
             SidebarHeader(title: "History", expanded: $expanded) {
                 if state.isScanningHistory {
@@ -24,7 +27,7 @@ struct HistorySection: View {
                                 state.closeHistoryMap()
                             } else {
                                 let filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty
-                                state.showHistoryMap(History.filter(all, query).flatMap(\.entries), aroundHere: !filtering)
+                                state.showHistoryMap(all, aroundHere: !filtering)
                             }
                         } label: {
                             Image(systemName: "point.topleft.down.to.point.bottomright.curvepath")
@@ -51,15 +54,16 @@ struct HistorySection: View {
                     let filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty
                     HStack(spacing: 4) {
                         Image(systemName: "line.3.horizontal.decrease")
-                        TextField("Airport, route or flight number", text: $query)
+                        TextField("Airport, route, year or AIS",
+                                  text: Binding(get: { state.historyQuery }, set: state.setHistoryQuery))
                             .textFieldStyle(.plain)
+                            .help("Examples: TLS 2006, TLS 2024–2026, TLS CDG (both ways), TLS → CDG, AIS Bordeaux")
                         if filtering {
                             Text("\(years.reduce(0) { $0 + $1.entries.count })")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                             Button {
-                                query = ""
-                                state.closeHistoryMap()
+                                state.setHistoryQuery("")
                             } label: {
                                 Image(systemName: "xmark.circle.fill")
                             }
@@ -109,6 +113,13 @@ struct HistorySection: View {
                                     .contentShape(Rectangle())
                                     .onTapGesture { state.open(entry) }
                                     .contextMenu {
+                                        if entry.isAIS {
+                                            Button("Rename AIS Trip…") {
+                                                aisTripToRename = entry
+                                                aisTitle = entry.displayTitle
+                                                showsAISRename = true
+                                            }
+                                        }
                                         if !entry.files.isEmpty {
                                             Button("Show in Finder") {
                                                 NSWorkspace.shared.activateFileViewerSelecting(entry.files.map(\.url))
@@ -133,6 +144,16 @@ struct HistorySection: View {
                         .foregroundStyle(.secondary)
                 }
             }
+        }
+        .alert("Rename AIS Trip", isPresented: $showsAISRename, presenting: aisTripToRename) { entry in
+            TextField("Trip name", text: $aisTitle)
+            Button("Save") { state.renameAISTrip(entry, to: aisTitle) }
+            if entry.customTitle != nil {
+                Button("Restore Original Name") { state.renameAISTrip(entry, to: "") }
+            }
+            Button("Cancel", role: .cancel) {}
+        } message: { _ in
+            Text("The name is saved in Travel. Recording files are not renamed.")
         }
         .onChange(of: expanded, initial: true) { _, open in
             if open, state.history == nil { state.scanHistory() }
@@ -179,8 +200,8 @@ struct HistoryRow: View {
         VStack(alignment: .leading, spacing: 1) {
             HStack(spacing: 6) {
                 // Cancelled: struck through, not flown.
-                if !entry.title.isEmpty {
-                    Text(entry.title).fontWeight(.medium).lineLimit(1).strikethrough(entry.isCancelled)
+                if !entry.displayTitle.isEmpty {
+                    Text(entry.displayTitle).fontWeight(.medium).lineLimit(1).strikethrough(entry.isCancelled)
                 }
                 if let origin = entry.origin, let destination = entry.destination {
                     Text("\(origin) → \(destination)").foregroundStyle(.secondary).strikethrough(entry.isCancelled)
@@ -202,7 +223,7 @@ struct HistoryRow: View {
                 if entry.files.isEmpty {
                     Text("Flighty only").foregroundStyle(.tertiary)
                 } else {
-                    if !entry.fromFlighty {
+                    if !entry.fromFlighty, !entry.isAIS {
                         Text("not in Flighty").foregroundStyle(.tertiary)
                     }
                     FlowLayout {
