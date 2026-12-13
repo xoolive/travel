@@ -121,45 +121,27 @@ enum B2BFetch {
     static func fetch(callsign: String, departure: String, destination: String, eobt: String,
                       directory: URL, refresh: Bool, iata: String? = nil, live: Bool = true) async -> Outcome {
         guard let uv else { return .failed("uv not found") }
-        let process = Process()
-        process.executableURL = uv
-        process.currentDirectoryURL = project
-        process.arguments = [
+        let project = Self.project
+        let arguments = [
             "run", "-q", "--project", project.path, "atmlab", "b2b", "fetch",
             callsign, departure, destination, eobt, "--json",
             "--out-dir", directory.path,
         ] + (refresh ? ["--refresh"] : []) + (iata.map { ["--iata", $0] } ?? []) + (live ? [] : ["--no-live"])
-        process.environment = environment
-        let output = Pipe(), errors = Pipe()
-        process.standardOutput = output
-        process.standardError = errors
-        process.standardInput = FileHandle.nullDevice
-        return await withCheckedContinuation { continuation in
-            process.terminationHandler = { process in
-                let out = output.fileHandleForReading.readDataToEndOfFile()
-                let err = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                let lastError = err.split(whereSeparator: \.isNewline).last.map(String.init) ?? "exit \(process.terminationStatus)"
-                switch process.terminationStatus {
-                case 0:
-                    let json = (try? JSONSerialization.jsonObject(with: out)) as? [String: Any]
-                    if let path = json?["flight"] as? String {
-                        let cached = json?["cached"] as? Bool ?? false
-                        continuation.resume(returning: .fetched(URL(fileURLWithPath: path), cached: cached))
-                    } else {
-                        continuation.resume(returning: .failed("unexpected output"))
-                    }
-                case 2: continuation.resume(returning: .indexesNotReady(lastError))
-                case 3: continuation.resume(returning: .notFound)
-                case 4: continuation.resume(returning: .failed("B2B database unavailable, no saved plan"))
-                default: continuation.resume(returning: .failed(lastError))
-                }
+        do {
+            let output = try await CommandRunner.run(uv, arguments: arguments, directory: project,
+                                                     environment: environment, timeout: .seconds(300))
+            switch output.status {
+            case 0:
+                let json = (try? JSONSerialization.jsonObject(with: output.stdout)) as? [String: Any]
+                guard let path = json?["flight"] as? String else { return .failed("unexpected output") }
+                return .fetched(URL(fileURLWithPath: path), cached: json?["cached"] as? Bool ?? false)
+            case 2: return .indexesNotReady(output.lastErrorLine)
+            case 3: return .notFound
+            case 4: return .failed("B2B database unavailable, no saved plan")
+            default: return .failed(output.lastErrorLine)
             }
-            do {
-                try process.run()
-            } catch {
-                process.terminationHandler = nil
-                continuation.resume(returning: .failed(error.localizedDescription))
-            }
+        } catch {
+            return .failed(error is CancellationError ? "Command cancelled" : error.localizedDescription)
         }
     }
 
@@ -194,27 +176,12 @@ enum B2BFetch {
     /// "yyyy-MM-dd".
     static func regulation(_ id: String, day: String) async -> RegulationInfo? {
         guard let uv else { return nil }
-        let process = Process()
-        process.executableURL = uv
-        process.currentDirectoryURL = project
-        process.arguments = ["run", "-q", "--project", project.path, "atmlab", "b2b", "regulation", id, day]
-        process.environment = environment
-        let output = Pipe()
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        process.standardInput = FileHandle.nullDevice
-        return await withCheckedContinuation { continuation in
-            process.terminationHandler = { process in
-                let data = output.fileHandleForReading.readDataToEndOfFile()
-                continuation.resume(returning: process.terminationStatus == 0
-                    ? try? JSONDecoder().decode(RegulationInfo.self, from: data) : nil)
-            }
-            do {
-                try process.run()
-            } catch {
-                process.terminationHandler = nil
-                continuation.resume(returning: nil)
-            }
-        }
+        let project = Self.project
+        let arguments = ["run", "-q", "--project", project.path, "atmlab", "b2b", "regulation", id, day]
+        guard let output = try? await CommandRunner.run(uv, arguments: arguments, directory: project,
+                                                        environment: environment, timeout: .seconds(60)),
+              output.status == 0
+        else { return nil }
+        return try? JSONDecoder().decode(RegulationInfo.self, from: output.stdout)
     }
 }

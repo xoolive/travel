@@ -2,7 +2,7 @@
 with pyopensky's saved login), when no antenna recorded it, and decode
 them with decode1090 as jet1090 would have.
 
-    uv run -q --project ~/Documents/code/pyopensky python Resources/opensky_track.py \
+    uv run -q --project ~/Documents/code/pyopensky Resources/opensky_track.py \
         484cb7 1796620800 1796629200 --number KL1448 --origin LFBO --destination EHAM
 
 Every raw table of the aircraft between the two times (UTC, seconds):
