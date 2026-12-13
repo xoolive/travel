@@ -71,19 +71,15 @@ enum TrackFetch {
             var arguments = [icao24, String(Int(request.start)), String(Int(request.stop)),
                              "--origin", request.origin, "--destination", request.destination]
             if let number = request.number { arguments += ["--number", number] }
-            return await run("opensky_track", in: project("TRAVEL_PYOPENSKY", "pyopensky"), arguments)
+            return await run("opensky_track", in: project("TRAVEL_PYOPENSKY", "pyopensky"), arguments, extra: "rs1090")
         }
     }
 
-    private static func run(_ script: String, in project: URL, _ arguments: [String]) async -> Outcome {
+    private static func run(_ script: String, in project: URL, _ arguments: [String], extra: String? = nil) async -> Outcome {
         guard let uv = B2BFetch.uv else { return .failed("uv not found") }
         guard let path = Bundle.main.url(forResource: script, withExtension: "py") else {
             return .failed("\(script).py missing from the app")
         }
-        let process = Process()
-        process.executableURL = uv
-        process.currentDirectoryURL = project
-        process.arguments = ["run", "-q", "--project", project.path, "python", path.path] + arguments
         var environment = B2BFetch.environment
         // Where fr24 and pyopensky keep their logins: the shell's
         // XDG_CONFIG_HOME, which an app started from the Finder does not get.
@@ -91,38 +87,24 @@ enum TrackFetch {
             environment["XDG_CONFIG_HOME"] = FileManager.default.homeDirectoryForCurrentUser
                 .appendingPathComponent(".config").path
         }
-        process.environment = environment
-        let output = Pipe(), errors = Pipe()
-        process.standardOutput = output
-        process.standardError = errors
-        process.standardInput = FileHandle.nullDevice
-        return await withCheckedContinuation { continuation in
-            process.terminationHandler = { process in
-                let out = output.fileHandleForReading.readDataToEndOfFile()
-                let err = String(decoding: errors.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
-                let lastError = err.split(whereSeparator: \.isNewline).last.map(String.init) ?? "exit \(process.terminationStatus)"
-                switch process.terminationStatus {
-                case 0:
-                    let json = (try? JSONSerialization.jsonObject(with: out)) as? [String: Any]
-                    if let file = json?["flight"] as? String {
-                        let count = json?["points"] as? Int ?? json?["messages"] as? Int ?? 0
-                        continuation.resume(returning: .fetched(URL(fileURLWithPath: file), count: count,
-                                                                last: json?["last"] as? Double))
-                    } else {
-                        continuation.resume(returning: .failed("unexpected output"))
-                    }
-                case 3: continuation.resume(returning: .notFound(lastError))
-                default:
-                    let message = lastError.contains("429") ? "rate limit, try again in a few minutes" : lastError
-                    continuation.resume(returning: .failed(message))
-                }
+        do {
+            let uvArguments = ["run", "-q", "--project", project.path] + (extra.map { ["--extra", $0] } ?? [])
+            let output = try await CommandRunner.run(
+                uv, arguments: uvArguments + [path.path] + arguments,
+                directory: project, environment: environment, timeout: .seconds(600))
+            switch output.status {
+            case 0:
+                let json = (try? JSONSerialization.jsonObject(with: output.stdout)) as? [String: Any]
+                guard let file = json?["flight"] as? String else { return .failed("unexpected output") }
+                let count = json?["points"] as? Int ?? json?["messages"] as? Int ?? 0
+                return .fetched(URL(fileURLWithPath: file), count: count, last: json?["last"] as? Double)
+            case 3: return .notFound(output.lastErrorLine)
+            default:
+                let message = output.lastErrorLine
+                return .failed(message.contains("429") ? "rate limit, try again in a few minutes" : message)
             }
-            do {
-                try process.run()
-            } catch {
-                process.terminationHandler = nil
-                continuation.resume(returning: .failed(error.localizedDescription))
-            }
+        } catch {
+            return .failed(error is CancellationError ? "Command cancelled" : error.localizedDescription)
         }
     }
 }

@@ -1,7 +1,7 @@
 """Download a flight's trajectory from Flightradar24 (the fr24 project, with
 its saved login), when no antenna recorded it.
 
-    uv run -q --project ~/Documents/code/fr24 python Resources/fr24_track.py \
+    uv run -q --project ~/Documents/code/fr24 Resources/fr24_track.py \
         "2026-12-07 08:55" --number KL1127 [--reg PH-NXE] [--origin EHAM] \
         [--destination EICK] [--out-dir DIR]
 
