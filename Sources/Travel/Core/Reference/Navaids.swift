@@ -4,7 +4,7 @@ import Foundation
 ///
 /// Read from X-Plane's `earth_nav.dat` (traffic's copy, as `earth_awy.dat`):
 /// frequency, elevation, range and station declination, of unknown date.
-/// Checked against the EUROCONTROL AIXM baselines in `~/Documents/data/airac`:
+/// Checked against the EUROCONTROL AIXM baselines in `~/Documents/data/airac/eurocontrol_aixm`:
 /// the latest one says what is there today, the older ones what was there
 /// (Orly: VOR POY in AIRAC 1910, only DME LOL in 2606).
 struct Navaid: Identifiable, Sendable, Equatable {
@@ -193,13 +193,13 @@ enum Navaids {
     /// AIRAC folders with a Navaid baseline, oldest first.
     /// The AIRAC cycles we have ("1901" … "2612"), from the folder names alone.
     static let cycles: [String] = {
-        let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/airac")
+        let base = AiracData.eurocontrol
         let names = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
         return names.filter { $0.hasPrefix("AIRAC_") }.map { String($0.dropFirst("AIRAC_".count)) }.sorted()
     }()
 
     static var airacFolders: [URL] {
-        let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/airac")
+        let base = AiracData.eurocontrol
         let names = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
         return names.filter { $0.hasPrefix("AIRAC_") }.sorted()
             .map { base.appendingPathComponent($0) }

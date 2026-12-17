@@ -10,8 +10,8 @@ let package = Package(
     targets: [
         // The Rust libraries (UniFFI) in one static library, built by
         // scripts/build-ffi.sh from ffi/: datalink's decoding, voracious'
-        // VOR receiver, uplink1030's 1030 MHz receiver. One Swift module per
-        // binding.
+        // VOR receiver, uplink1030's 1030 MHz receiver, thrust's AIRAC data and
+        // flight plan routes. One Swift module per binding.
         .binaryTarget(name: "TravelFFI", path: "Vendor/TravelFFI/TravelFFI.xcframework"),
         .target(
             name: "Datalink",
@@ -41,11 +41,18 @@ let package = Package(
             sources: ["Uplink1030.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .target(
+            name: "ThrustFFI",
+            dependencies: ["TravelFFI"],
+            path: "Vendor/ThrustFFI",
+            sources: ["ThrustFFI.swift"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         // DuckDB's C API, from Homebrew: the cache of trip trajectories.
         .systemLibrary(name: "CDuckDB", path: "Sources/CDuckDB"),
         .executableTarget(
             name: "Travel",
-            dependencies: [.product(name: "libzstd", package: "zstd"), "Datalink", "Uplink1030", "VoraciousFFI", "CDuckDB"],
+            dependencies: [.product(name: "libzstd", package: "zstd"), "Datalink", "ThrustFFI", "Uplink1030", "VoraciousFFI", "CDuckDB"],
             path: "Sources/Travel",
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [.unsafeFlags(["-L/opt/homebrew/lib"])]

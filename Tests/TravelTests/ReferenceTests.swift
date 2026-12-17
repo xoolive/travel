@@ -45,6 +45,25 @@ import Testing
         #expect(plan.eobt == "2023-01-11 05:00")
         #expect(plan.address == "484165")
     }
+
+    /// Paris to Tokyo through China (AIRAC data on this computer only): the
+    /// airways of China are expanded, on the archive in effect at the EOBT
+    /// merged with the EUROCONTROL data.
+    @Test func routeThroughChina() throws {
+        let url = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Documents/data/travel/b2b/2026/20261115_AA89675273_LFPG_RJTT.flight.json")
+        guard FileManager.default.fileExists(atPath: AiracData.eaipchina.path),
+              let plan = FlightPlan.load(url) else { return }
+        let names = plan.resolved().points.map(\.name)
+        let likmi = try #require(names.firstIndex(of: "LIKMI"))
+        let dko = try #require(names.firstIndex(of: "DKO"))
+        // W270 from LIKMI to DKO, not a straight leg
+        #expect(dko - likmi > 2)
+        // the SID from Charles de Gaulle, and the route to Japan (the
+        // airports at the ends come from the app's resources, not here)
+        #expect(names.first == "LFPG")
+        #expect(names.contains("XAC"))
+    }
 }
 
 @Suite struct GeoTests {
