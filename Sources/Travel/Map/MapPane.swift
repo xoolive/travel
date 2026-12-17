@@ -25,6 +25,7 @@ struct MapPane: View {
             historyMap: state.historyMap,
             navaids: state.showsNavaids ? state.navaids : [],
             selectedNavaid: state.selectedNavaid,
+            showsAirports: state.showsNavaids,
             myLocation: state.myLocationMode == .off ? nil : state.here,
             vorFans: state.vorSessions.compactMap { session in
                 VorFan(session, declination: state.vorDeclination(session),

@@ -273,9 +273,15 @@ struct NavaidHoverContent: View {
 
 extension GlobeView.Coordinator {
     func hoverNavaid(_ annotation: NavaidAnnotation?, on map: MKMapView) {
+        showHoverCard(annotation.map { NavaidHoverContent(navaid: $0.navaid) }, at: annotation?.coordinate, on: map)
+    }
+
+    /// The card of a hovered symbol (navaid, airport), or none: a dark
+    /// translucent panel beside the symbol, on its right.
+    func showHoverCard(_ content: (some View)?, at coordinate: CLLocationCoordinate2D?, on map: MKMapView) {
         navaidHoverCard?.removeFromSuperview()
         navaidHoverCard = nil
-        guard let annotation else { return }
+        guard let content, let coordinate else { return }
         let card = NSVisualEffectView()
         card.material = .hudWindow
         card.blendingMode = .withinWindow
@@ -285,11 +291,11 @@ extension GlobeView.Coordinator {
         card.layer?.masksToBounds = true
         card.layer?.borderWidth = 1
         card.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
-        let host = NSHostingView(rootView: NavaidHoverContent(navaid: annotation.navaid).environment(\.colorScheme, .dark))
+        let host = NSHostingView(rootView: content.environment(\.colorScheme, .dark))
         let size = host.fittingSize
         host.frame = NSRect(origin: .zero, size: size)
         card.addSubview(host)
-        let point = map.convert(annotation.coordinate, toPointTo: map)
+        let point = map.convert(coordinate, toPointTo: map)
         // Beside the symbol, on its right.
         card.frame = NSRect(x: point.x + NavaidSymbol.center + 4, y: point.y - size.height / 2, width: size.width, height: size.height)
         map.addSubview(card)

@@ -63,6 +63,8 @@ struct GlobeView: NSViewRepresentable {
     /// Radio navigation aids, when the layer is on.
     var navaids: [Navaid] = []
     var selectedNavaid: String?
+    /// The airports of the reference table, shown with the navaids.
+    var showsAirports = false
     /// Where the Mac is: a blue dot, as in Maps.
     var myLocation: LatLon?
     /// Radials decoded by voracious, from their station.
@@ -117,6 +119,10 @@ struct GlobeView: NSViewRepresentable {
             coordinator.navaids = navaids
             coordinator.selectedNavaid = selectedNavaid
             coordinator.syncNavaids(on: map)
+        }
+        if coordinator.showsAirports != showsAirports {
+            coordinator.showsAirports = showsAirports
+            coordinator.syncAirports(on: map)
         }
         if coordinator.style != style {
             coordinator.style = style
@@ -243,6 +249,10 @@ struct GlobeView: NSViewRepresentable {
         var selectedNavaid: String?
         var shownSelectedNavaid: String?
         var navaidHoverCard: NSView?
+        var showsAirports = false
+        var airportAnnotations: [String: AirportAnnotation] = [:]
+        var airportLabels = false
+        var airportHeading = 0.0
         var shownVorFans: [VorFan] = []
         var vorFanOverlays: [MKOverlay] = []
         var onSelectNavaid: (String) -> Void = { _ in }
@@ -373,6 +383,7 @@ struct GlobeView: NSViewRepresentable {
                 return view
             }
             if let navaid = annotation as? NavaidAnnotation { return navaidView(navaid, on: mapView) }
+            if let airport = annotation as? AirportAnnotation { return airportView(airport, on: mapView) }
             if let airport = annotation as? HistoryAirportAnnotation { return historyAirportView(airport, on: mapView) }
 
             if annotation is MyLocationAnnotation {
@@ -555,6 +566,11 @@ struct GlobeView: NSViewRepresentable {
                 onSelectNavaid(navaid.navaid.id)
                 return
             }
+            if let airport = view.annotation as? AirportAnnotation {
+                // Hovering shows its card: a click does nothing.
+                mapView.deselectAnnotation(airport, animated: false)
+                return
+            }
             guard let annotation = view.annotation as? TargetAnnotation else { return }
             // MapKit must not keep a selection of its own: clicking the map
             // would clear it, and clicking the same target again would be ignored.
@@ -601,6 +617,7 @@ struct GlobeView: NSViewRepresentable {
             refreshHistoryMapZoom(on: mapView)
             hoverNavaid(nil, on: mapView)
             syncNavaids(on: mapView)
+            syncAirports(on: mapView)
             // Aircraft left in place while out of view catch up.
             if let lastTargets { syncTargets(lastTargets.entities, highlighted: lastTargets.highlighted, on: mapView) }
         }

@@ -78,6 +78,8 @@ enum Airports {
         var name: String
         var country: String
         var position: LatLon
+        /// Elevation, feet.
+        var altitude: Double?
         var id: String { icao }
         /// The name and country, lowercased and without accents, for matching.
         fileprivate var folded: String
@@ -90,7 +92,26 @@ enum Airports {
         let country: String?
         let lat: Double
         let lon: Double
+        let alt: Double?
+
+        private enum CodingKeys: String, CodingKey { case icao, iata, name, country, lat, lon, alt }
+
+        // The elevation is sometimes text, as in `Airport`.
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            icao = try c.decode(String.self, forKey: .icao)
+            iata = try c.decodeIfPresent(String.self, forKey: .iata)
+            name = try c.decodeIfPresent(String.self, forKey: .name)
+            country = try c.decodeIfPresent(String.self, forKey: .country)
+            lat = try c.decode(Double.self, forKey: .lat)
+            lon = try c.decode(Double.self, forKey: .lon)
+            alt = (try? c.decode(Double.self, forKey: .alt))
+                ?? (try? c.decode(String.self, forKey: .alt)).flatMap(Double.init)
+        }
     }
+
+    /// Every airport of the table, as the map shows them.
+    static var all: [Entry] { entries }
 
     private static let entries: [Entry] = {
         guard let url = Bundle.main.url(forResource: "airports", withExtension: "json"),
@@ -103,6 +124,7 @@ enum Airports {
             return Entry(icao: airport.icao.uppercased(), iata: airport.iata.flatMap { $0.isEmpty ? nil : $0.uppercased() },
                          name: name, country: country,
                          position: LatLon(latitude: airport.lat, longitude: airport.lon),
+                         altitude: airport.alt,
                          folded: fold(name + " " + country))
         }
     }()
