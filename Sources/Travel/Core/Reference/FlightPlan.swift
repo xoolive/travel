@@ -259,15 +259,17 @@ struct Waypoint: Sendable, Equatable {
     var name: String
     var position: LatLon
     var source: Source = .airac
+    /// False when the leg to this point is a straight line standing for what
+    /// the data do not know (an airway or a track not found, points left
+    /// out): drawn dotted.
+    var resolved = true
 
     enum Source: String, Sendable {
-        /// The AIRAC data (thrust: EUROCONTROL, China), or coordinates in
-        /// the plan.
+        /// The AIRAC data (thrust: EUROCONTROL, China, aiploader, FAA NASR),
+        /// or coordinates in the plan.
         case airac
         /// X-Plane's airways (`XPlaneAirways`): older data.
         case xplane
-        /// The local procedures file (`Procedures`), typed in from an AIP.
-        case local
     }
 }
 
@@ -280,6 +282,20 @@ struct PlanRoute: Sendable, Equatable {
     /// The filed SID and STAR replaced, by name.
     var filedSID: String?
     var filedSTAR: String?
+
+    /// The route in stretches of resolved legs, and of legs drawn straight
+    /// for want of data (dotted), each from the point before.
+    var stretches: (resolved: [[LatLon]], unresolved: [[LatLon]]) {
+        var resolved: [[LatLon]] = [], unresolved: [[LatLon]] = []
+        for (a, b) in zip(points, points.dropFirst()) {
+            if b.resolved {
+                if resolved.last?.last == a.position { resolved[resolved.count - 1].append(b.position) } else { resolved.append([a.position, b.position]) }
+            } else {
+                if unresolved.last?.last == a.position { unresolved[unresolved.count - 1].append(b.position) } else { unresolved.append([a.position, b.position]) }
+            }
+        }
+        return (resolved, unresolved)
+    }
 }
 
 extension FlightPlan {
@@ -287,12 +303,12 @@ extension FlightPlan {
     func waypoints() -> [Waypoint] { resolved().points }
 
     /// The route of field 15 as points, resolved by thrust (`RouteResolver`)
-    /// on the AIRAC data in effect at the EOBT (EUROCONTROL, China):
-    /// departure airport, its SID, points, airways expanded along their
-    /// segments, coordinates, the STAR, destination airport. What the data
-    /// do not know is skipped, which gives a straight leg; an airway they do
-    /// not know is taken from X-Plane's airways (older data), a SID or STAR
-    /// from the local procedures file.
+    /// on the AIRAC data in effect at the EOBT (EUROCONTROL, China,
+    /// aiploader, FAA NASR, North Atlantic Tracks): departure airport, its
+    /// SID, points, airways expanded along their segments, coordinates, the
+    /// STAR, destination airport. What the data do not know is skipped,
+    /// which gives a straight leg, dotted on the map; an airway they do not
+    /// know is taken from X-Plane's airways (older data).
     ///
     /// Field 15 is not filed again when ATC gives another SID or STAR: the
     /// one B2B gives (A-CDM departure procedure, NM arrival procedure)
@@ -300,9 +316,9 @@ extension FlightPlan {
     func resolved() -> PlanRoute {
         let when = Self.date(eobt)
         var result: [Waypoint] = []
-        func add(_ name: String, _ position: LatLon, _ source: Waypoint.Source = .airac) {
+        func add(_ name: String, _ position: LatLon, _ source: Waypoint.Source = .airac, resolved: Bool = true) {
             if result.last.map({ $0.position != position }) ?? true {
-                result.append(Waypoint(name: name, position: position, source: source))
+                result.append(Waypoint(name: name, position: position, source: source, resolved: resolved))
             }
         }
         if let start = Airports.position(of: departure) { add(departure, start) }
@@ -329,7 +345,7 @@ extension FlightPlan {
             }
         }
         if let star = times.star, let last = elements.last, star != last,
-           !arrivalProcedure(star, from: nil, when).isEmpty {
+           !arrivalProcedure(star, from: last, when).isEmpty {
             let before = elements.count >= 2 ? elements[elements.count - 2] : nil
             let filed = arrivalProcedure(last, from: before, when)
             if filed.isEmpty {
@@ -347,29 +363,35 @@ extension FlightPlan {
         )
         let named = Set(segments.compactMap(\.name))
 
-        // A SID the data do not know, from the local procedures file.
-        if let first = elements.first, !named.contains(first),
-           let fixes = Procedures.departure(first, at: departure, to: elements.dropFirst().first) {
-            for fix in fixes { add(fix.name, fix.position, .local) }
+        // Filed points the data do not know before the first segment or after
+        // the last one (a SID or STAR not published, XORLO ROCKT2 at CYUL):
+        // the legs from and to the airports are straight lines, dotted.
+        func known(_ element: String?, _ segment: Segment?) -> Bool {
+            guard let element, let segment else { return true }
+            return [segment.name, segment.start.name, segment.end.name].contains(element)
         }
+        let skippedFirst = !known(elements.first, segments.first)
+        let skippedLast = !known(elements.last, segments.last)
+        if skippedFirst, let first = segments.first {
+            add(first.start.name ?? "", first.start.position, resolved: false)
+        }
+
         for segment in segments {
             add(segment.start.name ?? "", segment.start.position)
-            // An airway the data do not know: X-Plane's, when it has it.
+            // An airway the data do not know: X-Plane's, when it has it;
+            // otherwise a straight line, dotted.
+            var resolved = segment.resolved
             if segment.name == nil, let from = result.last,
                let airway = Self.airway(between: segment.start.name, and: segment.end.name, in: elements),
                let fixes = XPlaneAirways.between(
                    airway, from: from, to: Waypoint(name: segment.end.name ?? "", position: segment.end.position)
                ) {
                 for fix in fixes { add(fix.name, fix.position, .xplane) }
+                resolved = true
             }
-            add(segment.end.name ?? "", segment.end.position)
+            add(segment.end.name ?? "", segment.end.position, resolved: resolved)
         }
-        // A STAR the data do not know, from the local procedures file.
-        if let last = elements.last, elements.count > 1, !named.contains(last),
-           let fixes = Procedures.arrival(last, at: destination, from: elements[elements.count - 2]) {
-            for fix in fixes { add(fix.name, fix.position, .local) }
-        }
-        if let end = Airports.position(of: destination) { add(destination, end) }
+        if let end = Airports.position(of: destination) { add(destination, end, resolved: !skippedLast) }
         return PlanRoute(points: result, replaced: replaced, filedSID: filedSID, filedSTAR: filedSTAR)
     }
 
@@ -404,9 +426,6 @@ extension FlightPlan {
         if let first = segments.first {
             return ([first.start] + segments.map(\.end)).map { Waypoint(name: $0.name ?? "", position: $0.position) }
         }
-        if let fixes = Procedures.departure(token, at: departure, to: next) {
-            return fixes.map { Waypoint(name: $0.name, position: $0.position, source: .local) }
-        }
         return []
     }
 
@@ -419,9 +438,6 @@ extension FlightPlan {
             .filter { $0.name == token }
         if let first = segments.first {
             return ([first.start] + segments.map(\.end)).map { Waypoint(name: $0.name ?? "", position: $0.position) }
-        }
-        if let fixes = Procedures.arrival(token, at: destination, from: previous) {
-            return fixes.map { Waypoint(name: $0.name, position: $0.position, source: .local) }
         }
         return []
     }

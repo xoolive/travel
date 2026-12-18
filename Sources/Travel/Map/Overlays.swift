@@ -142,9 +142,11 @@ extension GlobeView.Coordinator {
 
     /// Filed SIDs and STARs replaced by B2B's.
     static let filedPlanTitle = "plan-filed"
+    /// Legs drawn straight for want of data (an airway or a track not found).
+    static let unresolvedPlanTitle = "plan-unresolved"
 
-    func syncPlans(_ plans: [[LatLon]], replaced: [[LatLon]], on map: MKMapView) {
-        let signature = (plans + [[]] + replaced).flatMap { [Double($0.count)] + $0.flatMap { [$0.latitude, $0.longitude] } }
+    func syncPlans(_ plans: [[LatLon]], replaced: [[LatLon]], unresolved: [[LatLon]] = [], on map: MKMapView) {
+        let signature = (plans + [[]] + replaced + [[]] + unresolved).flatMap { [Double($0.count)] + $0.flatMap { [$0.latitude, $0.longitude] } }
         guard signature != planSignature else { return }
         planSignature = signature
         map.removeOverlays(planLines)
@@ -158,6 +160,7 @@ extension GlobeView.Coordinator {
         }
         // The replaced ones first: the current route is drawn over them.
         planLines = lines(replaced, Self.filedPlanTitle) + lines(plans, Self.planTitle)
+            + lines(unresolved, Self.unresolvedPlanTitle)
         map.addOverlays(planLines, level: .aboveLabels)
     }
 

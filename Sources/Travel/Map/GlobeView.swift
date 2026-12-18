@@ -50,6 +50,8 @@ struct GlobeView: NSViewRepresentable {
     var plans: [[LatLon]] = []
     /// The filed SIDs and STARs that B2B replaced (drawn in gray).
     var replacedPlans: [[LatLon]] = []
+    /// Legs of the plans drawn straight for want of data: dotted.
+    var unresolvedPlans: [[LatLon]] = []
     /// Runways, taxiways, aprons and buildings of airports (OSM), by ICAO code.
     var surfaces: [String: [AirportLayout.Surface]] = [:]
     /// Third line of the user's aircraft card (flight, runway alignment).
@@ -135,7 +137,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.syncMarks(marks, on: map)
         coordinator.surfaces = surfaces
         coordinator.syncSurfaces(surfaces, on: map)
-        coordinator.syncPlans(plans, replaced: replacedPlans, on: map)
+        coordinator.syncPlans(plans, replaced: replacedPlans, unresolved: unresolvedPlans, on: map)
         coordinator.syncIntent(intent, on: map)
         coordinator.syncRadars(radars, on: map)
         coordinator.syncMine(mineID, route: route, note: mineNote, centerline: centerline, on: map)
@@ -480,6 +482,13 @@ struct GlobeView: NSViewRepresentable {
             }
             guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let renderer = MKPolylineRenderer(polyline: line)
+            if line.title == Self.unresolvedPlanTitle {
+                renderer.strokeColor = NSColor.systemPurple.withAlphaComponent(0.9)
+                renderer.lineWidth = 2
+                renderer.lineCap = .round
+                renderer.lineDashPattern = [0.5, 5]
+                return renderer
+            }
             if line.title == Self.planTitle || line.title == Self.filedPlanTitle {
                 let filed = line.title == Self.filedPlanTitle
                 renderer.strokeColor = (filed ? NSColor.systemGray : NSColor.systemPurple).withAlphaComponent(filed ? 0.7 : 0.9)

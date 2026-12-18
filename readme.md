@@ -62,9 +62,18 @@ on the AIRAC data in effect at the EOBT, read from fixed folders:
 
 The cycle of each provider in effect at the date is read when first needed
 (the closest one when it is missing), and the providers are merged: a route
-from Europe to Beijing is resolved on both. What they do not cover comes from
-X-Plane's airways and from `~/Documents/data/travel/procedures.txt` (SIDs
-and STARs typed in from an AIP).
+from Europe to Beijing is resolved on both. Also read:
+
+- `~/Documents/data/airac/aiploader/<country>/<date>.tar.zst`: the archives
+  of aiploader (Japan with its procedures, Korea, Kazakhstan, Uzbekistan,
+  Turkmenistan);
+- `~/.cache/traffic/nasr/28DaySubscription_Effective_*.zip`: the FAA NASR
+  (United States, Alaska: R338);
+- `~/Documents/data/travel/nat/<date>.json`: the North Atlantic Tracks of
+  the flights (`NATD`).
+
+What they do not cover comes from X-Plane's airways, or is a straight leg,
+dotted on the map.
 
 ## Views
 
