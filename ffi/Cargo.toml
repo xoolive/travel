@@ -22,7 +22,7 @@ datalink-ffi = { git = "https://github.com/xoolive/datalink", tag = "v0.4.0", fe
 voracious-ffi = { git = "https://github.com/xoolive/desperado", tag = "v0.6.0" }
 uplink1030-ffi = { git = "https://github.com/xoolive/uplink1030", rev = "4ca5af6964eddbb07b31a40b020ce089c85c557e" }
 # AIRAC data (EUROCONTROL, China) and flight plan routes
-thrust-ffi = { git = "https://github.com/xoolive/thrust", rev = "93aee02bee9ec22cd0b0aaff1ceb26cdf31cffec" }
+thrust-ffi = { git = "https://github.com/xoolive/thrust", rev = "c27f8e5e79e316d580338b4a3bc21a06a4d3a40f" }
 uniffi = { version = "0.33", features = ["cli"] }
 
 [profile.release]
