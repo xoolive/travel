@@ -135,6 +135,7 @@ enum Flighty {
         var city: String
         var iata: String?
         var isAmbiguous: Bool
+        var timeZone: TimeZone?
     }
 
     /// Flighty's airport reference (not the user's data), by ICAO and IATA
@@ -153,7 +154,7 @@ enum Flighty {
         defer { sqlite3_close(connection) }
         var statement: OpaquePointer?
         let query = """
-            SELECT icao, iata, city, coalesce(countryCode, ''), coalesce(relevance, 0) FROM Airport
+            SELECT icao, iata, city, coalesce(countryCode, ''), coalesce(relevance, 0), timeZoneIdentifier FROM Airport
             WHERE deleted IS NULL AND city IS NOT NULL AND city != ''
             """
         guard sqlite3_prepare_v2(connection, query, -1, &statement, nil) == SQLITE_OK else { return [:] }
@@ -165,17 +166,18 @@ enum Flighty {
         }
         // Main airports: what Flighty ranks among the most relevant.
         let main = 29_000.0
-        var rows: [(icao: String?, iata: String?, city: String, country: String, main: Bool)] = []
+        var rows: [(icao: String?, iata: String?, city: String, country: String, main: Bool, zone: String?)] = []
         var mains: [String: Int] = [:]
         while sqlite3_step(statement) == SQLITE_ROW {
             guard let city = text(2) else { continue }
-            let row = (icao: text(0), iata: text(1), city: city, country: text(3) ?? "", main: sqlite3_column_double(statement, 4) >= main)
+            let row = (icao: text(0), iata: text(1), city: city, country: text(3) ?? "", main: sqlite3_column_double(statement, 4) >= main, zone: text(5))
             rows.append(row)
             if row.main && row.iata != nil { mains["\(row.city)|\(row.country)", default: 0] += 1 }
         }
         var result: [String: City] = [:]
         for row in rows {
-            let city = City(city: row.city, iata: row.iata, isAmbiguous: (mains["\(row.city)|\(row.country)"] ?? 0) > 1)
+            let city = City(city: row.city, iata: row.iata, isAmbiguous: (mains["\(row.city)|\(row.country)"] ?? 0) > 1,
+                            timeZone: row.zone.flatMap(TimeZone.init(identifier:)))
             if let icao = row.icao, result[icao] == nil { result[icao] = city }
             if let iata = row.iata, result[iata] == nil { result[iata] = city }
         }

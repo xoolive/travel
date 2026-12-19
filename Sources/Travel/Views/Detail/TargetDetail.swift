@@ -75,12 +75,40 @@ struct FlightPlanView: View {
 
             regulationView
 
-            Text(plan.route)
+            Text(Self.route(plan.route, bold: state.hoveredLeg?.plan == plan.id ? state.hoveredLeg?.leg ?? [] : []))
                 .font(.caption.monospaced())
                 .textSelection(.enabled)
                 .fixedSize(horizontal: false, vertical: true)
                 .foregroundStyle(.secondary)
         }
+    }
+
+    /// Field 15, the part of a leg hovered on the map in bold: its tokens,
+    /// without speed and level groups (TRK/K0894S1070 is TRK) nor DCT, in a
+    /// row (OTBOR N147 TRK).
+    static func route(_ route: String, bold leg: [String]) -> AttributedString {
+        let tokens = route.components(separatedBy: " ")
+        var highlighted: ClosedRange<Int>?
+        if !leg.isEmpty {
+            let named = tokens.indices.filter { tokens[$0] != "DCT" && !tokens[$0].isEmpty }
+            let bases = named.map { String(tokens[$0].split(separator: "/").first ?? "") }
+            if bases.count >= leg.count,
+               let start = (0...(bases.count - leg.count)).first(where: { Array(bases[$0..<$0 + leg.count]) == leg }) {
+                highlighted = named[start]...named[start + leg.count - 1]
+            }
+        }
+        var result = AttributedString()
+        for (i, token) in tokens.enumerated() {
+            var part = AttributedString(i == 0 ? token : " " + token)
+            if let highlighted, highlighted.contains(i) {
+                part = AttributedString(i == 0 || i == highlighted.lowerBound ? token : " " + token)
+                if i == highlighted.lowerBound, i > 0 { result += AttributedString(" ") }
+                part.font = .caption.monospaced().bold()
+                part.foregroundColor = .primary
+            }
+            result += part
+        }
+        return result
     }
 
     /// Estimated, calculated (slot) and actual times at departure.
@@ -143,6 +171,12 @@ struct FlightPlanView: View {
         }
     }
 
+    /// What NM says of a regulation: saved in the file, else asked (the most
+    /// penalising one).
+    private func details(_ id: String) -> B2BFetch.RegulationInfo? {
+        plan.regulationDetails?[id] ?? state.regulationInfo["\(id) \(plan.eobt.prefix(10))"]
+    }
+
     private func regulationInfoView(_ info: B2BFetch.RegulationInfo) -> some View {
         let clock = { (t: String?) in t.map { AirportCard.Row.clock($0, reference: plan.eobt) } ?? "?" }
         return VStack(alignment: .leading, spacing: 1) {
@@ -202,19 +236,20 @@ struct FlightPlanView: View {
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                 if regulation.all.count > 1 || regulation.all.first?.trafficVolume != nil {
+                    // Each with why, as NM gives it (saved by atmlab, else asked).
                     ForEach(Array(regulation.all.enumerated()), id: \.offset) { n, affecting in
                         Text([affecting.id, affecting.location, affecting.trafficVolume.map { "TV \($0)" }]
                                 .compactMap { $0 }.joined(separator: " · ")
                              + (n == 0 ? " (most penalising)" : ""))
                             .font(.caption2.monospaced())
                             .foregroundStyle(n == 0 ? .primary : .secondary)
+                        if let info = details(affecting.id) { regulationInfoView(info) }
                     }
-                } else if regulation.others {
-                    Text("Other regulations too").font(.caption2).foregroundStyle(.secondary)
-                }
-                // Why, as NM gives it (asked through atmlab).
-                if let info = state.regulationInfo["\(regulation.id) \(plan.eobt.prefix(10))"] {
-                    regulationInfoView(info)
+                } else {
+                    if regulation.others {
+                        Text("Other regulations too").font(.caption2).foregroundStyle(.secondary)
+                    }
+                    if let info = details(regulation.id) { regulationInfoView(info) }
                 }
                 // The regulation's changes and every CTOT, in time order.
                 ForEach(Array(timeline.enumerated()), id: \.offset) { _, line in
@@ -223,7 +258,14 @@ struct FlightPlanView: View {
                         .foregroundStyle(.secondary)
                 }
             }
-            .task(id: regulation.id) { await state.loadRegulation(regulation.id, day: String(plan.eobt.prefix(10))) }
+            .task(id: regulation.id) {
+                // Saved in the file: NM is not asked again.
+                guard plan.regulationDetails == nil else { return }
+                // NM keeps a few days only: older flights are not asked.
+                guard let eobt = FlightPlan.date(plan.eobt),
+                      eobt > Date().timeIntervalSince1970 - B2BFetch.liveDays * 86_400 else { return }
+                await state.loadRegulation(regulation.id, day: String(plan.eobt.prefix(10)))
+            }
         } else if plan.exemptFromRegulations {
             Label("Exempt from regulations", systemImage: "checkmark.shield")
                 .font(.caption)
@@ -356,7 +398,8 @@ struct TargetDetail: View {
                         title: entity?.label ?? state.dataset?.name(of: id)
                             ?? state.flightPlan(for: id, callsign: nil)?.callsign ?? id.uppercased(),
                         route: route(entity),
-                        subtitle: subtitle(entity)
+                        subtitle: subtitle(entity),
+                        date: date(entity)
                     )
 
                     if let entity {
@@ -413,6 +456,15 @@ struct TargetDetail: View {
             return nil
         }
         return DetailHeader.route(number: number, from: origin, to: destination)
+    }
+
+    /// The day of the user's flight, else of the plan.
+    private func date(_ entity: Entity?) -> String? {
+        if id == state.mineID, let flight = state.mineFlight {
+            return DetailHeader.date(time: flight.departure, at: flight.origin)
+        }
+        guard let plan = state.flightPlan(for: id, callsign: entity?.name ?? state.dataset?.name(of: id)) else { return nil }
+        return DetailHeader.date(eobt: plan.eobt, at: plan.departure)
     }
 
     private func subtitle(_ entity: Entity?) -> String {

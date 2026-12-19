@@ -67,7 +67,7 @@ from Europe to Beijing is resolved on both. Also read:
 - `~/Documents/data/airac/aiploader/<country>/<date>.tar.zst`: the archives
   of aiploader (Japan with its procedures, Korea, Kazakhstan, Uzbekistan,
   Turkmenistan);
-- `~/.cache/traffic/nasr/28DaySubscription_Effective_*.zip`: the FAA NASR
+- `~/Documents/data/airac/faa_nasr/28DaySubscription_Effective_*.zip`: the FAA NASR
   (United States, Alaska: R338);
 - `~/Documents/data/travel/nat/<date>.json`: the North Atlantic Tracks of
   the flights (`NATD`).

@@ -279,6 +279,13 @@ enum History {
         case "decoded": return .decoded
         case "b2b":
             if name.hasSuffix(".raw.json.gz") { return nil }
+            // Earlier versions of a plan kept beside it (`<stem>_v0005.json`,
+            // `<stem>.json.1`): the plan stands for them.
+            if let match = url.lastPathComponent.wholeMatch(of: #/(.+?)(?:_v\d+\.json|\.json\.\d+)/#),
+               FileManager.default.fileExists(atPath: url.deletingLastPathComponent()
+                   .appendingPathComponent("\(match.1).json").path) {
+                return nil
+            }
             // XML converted by scripts/b2b-xml-to-json.py: the JSON stands for it.
             if name.hasSuffix(".xml"),
                let match = url.lastPathComponent.wholeMatch(of: #/(\d{8})_(AT\d+)_[A-Z0-9]+_([A-Z0-9]{4})_([A-Z0-9]{4})\.xml/#),

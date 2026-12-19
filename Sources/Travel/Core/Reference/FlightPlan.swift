@@ -25,6 +25,10 @@ struct FlightPlan: Sendable, Equatable, Identifiable {
     var exemptFromRegulations = false
     /// Changes of the regulation over the flight's life, oldest first.
     var regulationHistory: [RegulationChange] = []
+    /// What NM says of the flight's regulations, saved in the file by
+    /// atmlab (ATM Lab's Mongo, else NM B2B at download), by id. Nil: the
+    /// file does not say (ask NM B2B); an id mapped to nil: not found.
+    var regulationDetails: [String: B2BFetch.RegulationInfo?]?
     /// Every CTOT NM gave the flight, oldest first (the first, when it was
     /// regulated; then each revision, the regulation the same or not).
     var ctotHistory: [CTOTChange] = []
@@ -133,6 +137,15 @@ struct FlightPlan: Sendable, Equatable, Identifiable {
             return nil
         }
         guard let route = flight["icaoRoute"] as? String, !route.isEmpty else { return nil }
+        // {"KL1L29M": {"final": {...}, "history": [...]}, "EHYR19N": null}
+        let regulationDetails: [String: B2BFetch.RegulationInfo?]? = (root["regulations"] as? [String: Any]).map { saved in
+            saved.mapValues { entry -> B2BFetch.RegulationInfo? in
+                guard let final = (entry as? [String: Any])?["final"],
+                      let data = try? JSONSerialization.data(withJSONObject: final)
+                else { return nil }
+                return try? JSONDecoder().decode(B2BFetch.RegulationInfo.self, from: data)
+            }
+        }
         // The address is a hexadecimal string now, an integer in older files.
         let address: String? = switch flight["aircraftAddress"] {
         case let text as String: text.lowercased()
@@ -248,6 +261,7 @@ struct FlightPlan: Sendable, Equatable, Identifiable {
             regulation: regulation,
             exemptFromRegulations: flight["exemptedFromRegulations"] as? Bool ?? false,
             regulationHistory: history,
+            regulationDetails: regulationDetails,
             ctotHistory: ctots,
             url: url
         )
@@ -263,6 +277,10 @@ struct Waypoint: Sendable, Equatable {
     /// the data do not know (an airway or a track not found, points left
     /// out): drawn dotted.
     var resolved = true
+    /// The field 15 of the leg to this point: the filed point before, the
+    /// airway or track, the filed point after (OTBOR N147 TRK), or the two
+    /// points of a direct leg; empty when unknown (the airports).
+    var leg: [String] = []
 
     enum Source: String, Sendable {
         /// The AIRAC data (thrust: EUROCONTROL, China, aiploader, FAA NASR),
@@ -316,9 +334,10 @@ extension FlightPlan {
     func resolved() -> PlanRoute {
         let when = Self.date(eobt)
         var result: [Waypoint] = []
-        func add(_ name: String, _ position: LatLon, _ source: Waypoint.Source = .airac, resolved: Bool = true) {
+        func add(_ name: String, _ position: LatLon, _ source: Waypoint.Source = .airac, resolved: Bool = true,
+                 leg: [String] = []) {
             if result.last.map({ $0.position != position }) ?? true {
-                result.append(Waypoint(name: name, position: position, source: source, resolved: resolved))
+                result.append(Waypoint(name: name, position: position, source: source, resolved: resolved, leg: leg))
             }
         }
         if let start = Airports.position(of: departure) { add(departure, start) }
@@ -376,7 +395,25 @@ extension FlightPlan {
             add(first.start.name ?? "", first.start.position, resolved: false)
         }
 
+        // The field 15 of each segment, in order: around its airway or track
+        // (OTBOR N147 TRK), else the filed points of a direct leg.
+        var cursor = 0
+        func leg(of segment: Segment) -> [String] {
+            func around(_ k: Int) -> [String] {
+                cursor = k
+                return [k > 0 ? elements[k - 1] : nil, elements[k], k + 1 < elements.count ? elements[k + 1] : nil]
+                    .compactMap { $0 }
+            }
+            if let name = segment.name, let k = elements[cursor...].firstIndex(of: name) { return around(k) }
+            if let end = segment.end.name, let k = elements[cursor...].firstIndex(of: end) {
+                cursor = k
+                return [k > 0 ? elements[k - 1] : nil, end].compactMap { $0 }
+            }
+            return []
+        }
+
         for segment in segments {
+            let leg = leg(of: segment)
             add(segment.start.name ?? "", segment.start.position)
             // An airway the data do not know: X-Plane's, when it has it;
             // otherwise a straight line, dotted.
@@ -386,10 +423,10 @@ extension FlightPlan {
                let fixes = XPlaneAirways.between(
                    airway, from: from, to: Waypoint(name: segment.end.name ?? "", position: segment.end.position)
                ) {
-                for fix in fixes { add(fix.name, fix.position, .xplane) }
+                for fix in fixes { add(fix.name, fix.position, .xplane, leg: leg) }
                 resolved = true
             }
-            add(segment.end.name ?? "", segment.end.position, resolved: resolved)
+            add(segment.end.name ?? "", segment.end.position, resolved: resolved, leg: leg)
         }
         if let end = Airports.position(of: destination) { add(destination, end, resolved: !skippedLast) }
         return PlanRoute(points: result, replaced: replaced, filedSID: filedSID, filedSTAR: filedSTAR)

@@ -13,8 +13,8 @@ enum AiracData {
     /// Turkmenistan): `<country>/<date>.tar.zst`.
     static let aiploader = base.appendingPathComponent("aiploader")
     /// FAA NASR subscription files (`28DaySubscription_Effective_*.zip`), as
-    /// downloaded by traffic.
-    static let nasr = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".cache/traffic/nasr")
+    /// downloaded by traffic (`[airac.faa.nasr]`).
+    static let nasr = base.appendingPathComponent("faa_nasr")
     /// The North Atlantic Tracks of the flights, one file per date.
     static let nat = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/travel/nat")
 }

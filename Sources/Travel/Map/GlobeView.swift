@@ -82,6 +82,10 @@ struct GlobeView: NSViewRepresentable {
     /// An airport of the history map clicked (its dot, or the map's own
     /// airport): ICAO code, else the code the trips give.
     var onSelectHistoryAirport: (String) -> Void = { _ in }
+    /// The legs of the plans shown, to hover them.
+    var planLegs: [PlanLeg] = []
+    /// A leg of a plan hovered, or none.
+    var onHoverPlanLeg: (PlanLeg?) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -115,6 +119,8 @@ struct GlobeView: NSViewRepresentable {
         coordinator.onSelectRadar = onSelectRadar
         coordinator.onSelectNavaid = onSelectNavaid
         coordinator.onSelectHistoryAirport = onSelectHistoryAirport
+        coordinator.planLegs = planLegs
+        coordinator.onHoverPlanLeg = onHoverPlanLeg
         coordinator.syncVorFans(vorFans, on: map)
         coordinator.syncMyLocation(myLocation, on: map)
         if coordinator.navaids.count != navaids.count || coordinator.selectedNavaid != selectedNavaid {
@@ -259,6 +265,11 @@ struct GlobeView: NSViewRepresentable {
         var vorFanOverlays: [MKOverlay] = []
         var onSelectNavaid: (String) -> Void = { _ in }
         var onSelectHistoryAirport: (String) -> Void = { _ in }
+        var planLegs: [PlanLeg] = []
+        var onHoverPlanLeg: (PlanLeg?) -> Void = { _ in }
+        var planHoverCard: NSView?
+        var planHovered: PlanLeg?
+        var planPointCard = false
         var historyAirports: [String: HistoryAirportAnnotation] = [:]
         var historyMapShown: UUID?
         var showsHistoryAirports: Bool?

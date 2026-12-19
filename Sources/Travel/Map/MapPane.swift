@@ -42,13 +42,25 @@ struct MapPane: View {
             onHoverRadar: { state.hoveredInterrogators = $0 },
             onSelectRadar: { state.selectedRadar = state.selectedRadar == $0 ? nil : $0 },
             onSelectNavaid: { state.selectNavaid(state.selectedNavaid == $0 ? nil : $0) },
-            onSelectHistoryAirport: { state.selectHistoryAirport($0) }
+            onSelectHistoryAirport: { state.selectHistoryAirport($0) },
+            planLegs: planLegs,
+            onHoverPlanLeg: { leg in
+                let hovered = leg.map { AppState.HoveredLeg(plan: $0.plan, leg: $0.leg) }
+                if state.hoveredLeg != hovered { state.hoveredLeg = hovered }
+            }
         )
     }
 
     /// The routes of the plans loaded, but those switched off on their card.
     private var shownRoutes: [String: PlanRoute] {
         state.planRoutes.filter { !state.hiddenPlans.contains($0.key) }
+    }
+
+    /// The legs of the plans shown, each to a point.
+    private var planLegs: [PlanLeg] {
+        shownRoutes.flatMap { id, route in
+            zip(route.points, route.points.dropFirst()).map { a, b in PlanLeg(plan: id, from: a.position, to: b) }
+        }
     }
 
     /// Waypoint names of the dropped flight plans (airports aside).
