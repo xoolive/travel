@@ -23,7 +23,8 @@ struct FlightDetail: View {
                         title: plan?.callsign ?? flight.callsign ?? flight.number,
                         route: DetailHeader.route(number: flight.number, from: flight.origin, to: flight.destination),
                         subtitle: state.aircraftLine(address: plan?.address, registration: plan?.registration ?? flight.tail,
-                                                     typecode: plan?.aircraftType ?? flight.aircraftType)
+                                                     typecode: plan?.aircraftType ?? flight.aircraftType),
+                        date: DetailHeader.date(eobt: plan?.eobt, time: flight.departure, at: flight.origin)
                     )
                     Text(state.dataset == nil ? "No recording shown" : "Aircraft not received yet: no ADS-B data")
                         .font(.caption)
@@ -85,7 +86,8 @@ struct PlanDetail: View {
                     DetailHeader(
                         title: plan.callsign,
                         route: DetailHeader.route(number: nil, from: plan.departure, to: plan.destination),
-                        subtitle: state.aircraftLine(address: plan.address, registration: plan.registration, typecode: plan.aircraftType)
+                        subtitle: state.aircraftLine(address: plan.address, registration: plan.registration, typecode: plan.aircraftType),
+                        date: DetailHeader.date(eobt: plan.eobt, at: plan.departure)
                     )
                     Text(state.dataset == nil ? "No recording shown" : "Aircraft not in the shown data")
                         .font(.caption)
@@ -107,6 +109,8 @@ struct DetailHeader: View {
     let title: String
     let route: Text?
     let subtitle: String
+    /// The day of the flight at the departure airport.
+    var date: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -126,7 +130,25 @@ struct DetailHeader: View {
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
             }
+            if let date {
+                Text(date)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
         }
+    }
+
+    /// "29 June 2024 (Sat.)": the day of the departure, an EOBT ("2024-06-29
+    /// 09:50", UTC) or a time in seconds since 1970, in the local time of the
+    /// departure airport (Flighty's time zones), else in UTC.
+    static func date(eobt: String? = nil, time: Double? = nil, at airport: String) -> String? {
+        guard let seconds = eobt.flatMap({ FlightPlan.date($0) }) ?? time else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_GB")
+        formatter.timeZone = Flighty.cities[airport.uppercased()]?.timeZone ?? TimeZone(identifier: "UTC")
+        formatter.dateFormat = "d MMMM yyyy (EEE.)"
+        return formatter.string(from: Date(timeIntervalSince1970: seconds))
     }
 
     /// Cities as Flighty names them, the separators dimmed.

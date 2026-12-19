@@ -50,6 +50,8 @@ struct GlobeView: NSViewRepresentable {
     var plans: [[LatLon]] = []
     /// The filed SIDs and STARs that B2B replaced (drawn in gray).
     var replacedPlans: [[LatLon]] = []
+    /// Legs of the plans drawn straight for want of data: dotted.
+    var unresolvedPlans: [[LatLon]] = []
     /// Runways, taxiways, aprons and buildings of airports (OSM), by ICAO code.
     var surfaces: [String: [AirportLayout.Surface]] = [:]
     /// Third line of the user's aircraft card (flight, runway alignment).
@@ -63,6 +65,8 @@ struct GlobeView: NSViewRepresentable {
     /// Radio navigation aids, when the layer is on.
     var navaids: [Navaid] = []
     var selectedNavaid: String?
+    /// The airports of the reference table, shown with the navaids.
+    var showsAirports = false
     /// Where the Mac is: a blue dot, as in Maps.
     var myLocation: LatLon?
     /// Radials decoded by voracious, from their station.
@@ -78,6 +82,10 @@ struct GlobeView: NSViewRepresentable {
     /// An airport of the history map clicked (its dot, or the map's own
     /// airport): ICAO code, else the code the trips give.
     var onSelectHistoryAirport: (String) -> Void = { _ in }
+    /// The legs of the plans shown, to hover them.
+    var planLegs: [PlanLeg] = []
+    /// A leg of a plan hovered, or none.
+    var onHoverPlanLeg: (PlanLeg?) -> Void = { _ in }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -111,12 +119,18 @@ struct GlobeView: NSViewRepresentable {
         coordinator.onSelectRadar = onSelectRadar
         coordinator.onSelectNavaid = onSelectNavaid
         coordinator.onSelectHistoryAirport = onSelectHistoryAirport
+        coordinator.planLegs = planLegs
+        coordinator.onHoverPlanLeg = onHoverPlanLeg
         coordinator.syncVorFans(vorFans, on: map)
         coordinator.syncMyLocation(myLocation, on: map)
         if coordinator.navaids.count != navaids.count || coordinator.selectedNavaid != selectedNavaid {
             coordinator.navaids = navaids
             coordinator.selectedNavaid = selectedNavaid
             coordinator.syncNavaids(on: map)
+        }
+        if coordinator.showsAirports != showsAirports {
+            coordinator.showsAirports = showsAirports
+            coordinator.syncAirports(on: map)
         }
         if coordinator.style != style {
             coordinator.style = style
@@ -129,7 +143,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.syncMarks(marks, on: map)
         coordinator.surfaces = surfaces
         coordinator.syncSurfaces(surfaces, on: map)
-        coordinator.syncPlans(plans, replaced: replacedPlans, on: map)
+        coordinator.syncPlans(plans, replaced: replacedPlans, unresolved: unresolvedPlans, on: map)
         coordinator.syncIntent(intent, on: map)
         coordinator.syncRadars(radars, on: map)
         coordinator.syncMine(mineID, route: route, note: mineNote, centerline: centerline, on: map)
@@ -243,10 +257,19 @@ struct GlobeView: NSViewRepresentable {
         var selectedNavaid: String?
         var shownSelectedNavaid: String?
         var navaidHoverCard: NSView?
+        var showsAirports = false
+        var airportAnnotations: [String: AirportAnnotation] = [:]
+        var airportLabels = false
+        var airportHeading = 0.0
         var shownVorFans: [VorFan] = []
         var vorFanOverlays: [MKOverlay] = []
         var onSelectNavaid: (String) -> Void = { _ in }
         var onSelectHistoryAirport: (String) -> Void = { _ in }
+        var planLegs: [PlanLeg] = []
+        var onHoverPlanLeg: (PlanLeg?) -> Void = { _ in }
+        var planHoverCard: NSView?
+        var planHovered: PlanLeg?
+        var planPointCard = false
         var historyAirports: [String: HistoryAirportAnnotation] = [:]
         var historyMapShown: UUID?
         var showsHistoryAirports: Bool?
@@ -373,6 +396,7 @@ struct GlobeView: NSViewRepresentable {
                 return view
             }
             if let navaid = annotation as? NavaidAnnotation { return navaidView(navaid, on: mapView) }
+            if let airport = annotation as? AirportAnnotation { return airportView(airport, on: mapView) }
             if let airport = annotation as? HistoryAirportAnnotation { return historyAirportView(airport, on: mapView) }
 
             if annotation is MyLocationAnnotation {
@@ -469,6 +493,13 @@ struct GlobeView: NSViewRepresentable {
             }
             guard let line = overlay as? MKPolyline else { return MKOverlayRenderer(overlay: overlay) }
             let renderer = MKPolylineRenderer(polyline: line)
+            if line.title == Self.unresolvedPlanTitle {
+                renderer.strokeColor = NSColor.systemPurple.withAlphaComponent(0.9)
+                renderer.lineWidth = 2
+                renderer.lineCap = .round
+                renderer.lineDashPattern = [0.5, 5]
+                return renderer
+            }
             if line.title == Self.planTitle || line.title == Self.filedPlanTitle {
                 let filed = line.title == Self.filedPlanTitle
                 renderer.strokeColor = (filed ? NSColor.systemGray : NSColor.systemPurple).withAlphaComponent(filed ? 0.7 : 0.9)
@@ -555,6 +586,11 @@ struct GlobeView: NSViewRepresentable {
                 onSelectNavaid(navaid.navaid.id)
                 return
             }
+            if let airport = view.annotation as? AirportAnnotation {
+                // Hovering shows its card: a click does nothing.
+                mapView.deselectAnnotation(airport, animated: false)
+                return
+            }
             guard let annotation = view.annotation as? TargetAnnotation else { return }
             // MapKit must not keep a selection of its own: clicking the map
             // would clear it, and clicking the same target again would be ignored.
@@ -601,6 +637,7 @@ struct GlobeView: NSViewRepresentable {
             refreshHistoryMapZoom(on: mapView)
             hoverNavaid(nil, on: mapView)
             syncNavaids(on: mapView)
+            syncAirports(on: mapView)
             // Aircraft left in place while out of view catch up.
             if let lastTargets { syncTargets(lastTargets.entities, highlighted: lastTargets.highlighted, on: mapView) }
         }

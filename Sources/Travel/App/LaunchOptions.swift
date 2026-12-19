@@ -81,7 +81,7 @@ extension ContentView {
                     print("replaced \(n): " + replaced.map(\.name).joined(separator: " "))
                 }
                 for point in points {
-                    print(String(format: "%@\t%.5f\t%.5f%@", point.name, point.position.latitude, point.position.longitude, point.source == .airac ? "" : "\t\(point.source.rawValue)"))
+                    print(String(format: "%@\t%.5f\t%.5f%@", point.name, point.position.latitude, point.position.longitude, point.source == .airac ? "" : "\t\(point.source.rawValue)") + (point.resolved ? "" : "\tunresolved"))
                 }
             } else {
                 print("no flight plan in \(url.path)")

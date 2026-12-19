@@ -115,12 +115,14 @@ extension GlobeView.Coordinator {
         let point = map.convert(event.locationInWindow, from: nil)
         hoverHistory(at: point, on: map)
         hoverAlternate(at: point, on: map)
+        hoverPlan(at: point, on: map)
     }
 
     @objc(mouseExited:) func mouseExited(with event: NSEvent) {
         guard let map = trackedMap else { return }
         hoverHistory(at: nil, on: map)
         hoverAlternate(at: nil, on: map)
+        hoverPlan(at: nil, on: map)
     }
 
     /// The tracking area that sends the mouse's moves here.

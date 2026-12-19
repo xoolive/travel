@@ -1,4 +1,5 @@
 import Foundation
+import ThrustFFI
 
 /// A filed flight plan from a B2B `.flight.json` file (as collected for each
 /// flight), shown with the aircraft it names, live or in a recording.
@@ -24,6 +25,10 @@ struct FlightPlan: Sendable, Equatable, Identifiable {
     var exemptFromRegulations = false
     /// Changes of the regulation over the flight's life, oldest first.
     var regulationHistory: [RegulationChange] = []
+    /// What NM says of the flight's regulations, saved in the file by
+    /// atmlab (ATM Lab's Mongo, else NM B2B at download), by id. Nil: the
+    /// file does not say (ask NM B2B); an id mapped to nil: not found.
+    var regulationDetails: [String: B2BFetch.RegulationInfo?]?
     /// Every CTOT NM gave the flight, oldest first (the first, when it was
     /// regulated; then each revision, the regulation the same or not).
     var ctotHistory: [CTOTChange] = []
@@ -132,6 +137,15 @@ struct FlightPlan: Sendable, Equatable, Identifiable {
             return nil
         }
         guard let route = flight["icaoRoute"] as? String, !route.isEmpty else { return nil }
+        // {"KL1L29M": {"final": {...}, "history": [...]}, "EHYR19N": null}
+        let regulationDetails: [String: B2BFetch.RegulationInfo?]? = (root["regulations"] as? [String: Any]).map { saved in
+            saved.mapValues { entry -> B2BFetch.RegulationInfo? in
+                guard let final = (entry as? [String: Any])?["final"],
+                      let data = try? JSONSerialization.data(withJSONObject: final)
+                else { return nil }
+                return try? JSONDecoder().decode(B2BFetch.RegulationInfo.self, from: data)
+            }
+        }
         // The address is a hexadecimal string now, an integer in older files.
         let address: String? = switch flight["aircraftAddress"] {
         case let text as String: text.lowercased()
@@ -247,6 +261,7 @@ struct FlightPlan: Sendable, Equatable, Identifiable {
             regulation: regulation,
             exemptFromRegulations: flight["exemptedFromRegulations"] as? Bool ?? false,
             regulationHistory: history,
+            regulationDetails: regulationDetails,
             ctotHistory: ctots,
             url: url
         )
@@ -258,14 +273,21 @@ struct Waypoint: Sendable, Equatable {
     var name: String
     var position: LatLon
     var source: Source = .airac
+    /// False when the leg to this point is a straight line standing for what
+    /// the data do not know (an airway or a track not found, points left
+    /// out): drawn dotted.
+    var resolved = true
+    /// The field 15 of the leg to this point: the filed point before, the
+    /// airway or track, the filed point after (OTBOR N147 TRK), or the two
+    /// points of a direct leg; empty when unknown (the airports).
+    var leg: [String] = []
 
     enum Source: String, Sendable {
-        /// The EUROCONTROL AIXM baseline, or coordinates in the plan.
+        /// The AIRAC data (thrust: EUROCONTROL, China, aiploader, FAA NASR),
+        /// or coordinates in the plan.
         case airac
         /// X-Plane's airways (`XPlaneAirways`): older data.
         case xplane
-        /// The local procedures file (`Procedures`), typed in from an AIP.
-        case local
     }
 }
 
@@ -278,30 +300,47 @@ struct PlanRoute: Sendable, Equatable {
     /// The filed SID and STAR replaced, by name.
     var filedSID: String?
     var filedSTAR: String?
+
+    /// The route in stretches of resolved legs, and of legs drawn straight
+    /// for want of data (dotted), each from the point before.
+    var stretches: (resolved: [[LatLon]], unresolved: [[LatLon]]) {
+        var resolved: [[LatLon]] = [], unresolved: [[LatLon]] = []
+        for (a, b) in zip(points, points.dropFirst()) {
+            if b.resolved {
+                if resolved.last?.last == a.position { resolved[resolved.count - 1].append(b.position) } else { resolved.append([a.position, b.position]) }
+            } else {
+                if unresolved.last?.last == a.position { unresolved[unresolved.count - 1].append(b.position) } else { unresolved.append([a.position, b.position]) }
+            }
+        }
+        return (resolved, unresolved)
+    }
 }
 
 extension FlightPlan {
     /// The route of field 15 as points; see `resolved()`.
     func waypoints() -> [Waypoint] { resolved().points }
 
-    /// The route of field 15 as points, resolved against the AIRAC data
-    /// (Airac): departure airport, its SID, named points (each nearest the
-    /// previous one: names repeat worldwide), airways expanded along their
-    /// segments, coordinates, the STAR, destination airport. What the data
-    /// does not know is skipped, which gives a straight leg.
+    /// The route of field 15 as points, resolved by thrust (`RouteResolver`)
+    /// on the AIRAC data in effect at the EOBT (EUROCONTROL, China,
+    /// aiploader, FAA NASR, North Atlantic Tracks): departure airport, its
+    /// SID, points, airways expanded along their segments, coordinates, the
+    /// STAR, destination airport. What the data do not know is skipped,
+    /// which gives a straight leg, dotted on the map; an airway they do not
+    /// know is taken from X-Plane's airways (older data).
     ///
     /// Field 15 is not filed again when ATC gives another SID or STAR: the
     /// one B2B gives (A-CDM departure procedure, NM arrival procedure)
     /// replaces it, and the filed one is returned in `replaced`.
     func resolved() -> PlanRoute {
-        let airac = Airac.index()
+        let when = Self.date(eobt)
         var result: [Waypoint] = []
-        func add(_ name: String, _ position: LatLon, _ source: Waypoint.Source = .airac) {
+        func add(_ name: String, _ position: LatLon, _ source: Waypoint.Source = .airac, resolved: Bool = true,
+                 leg: [String] = []) {
             if result.last.map({ $0.position != position }) ?? true {
-                result.append(Waypoint(name: name, position: position, source: source))
+                result.append(Waypoint(name: name, position: position, source: source, resolved: resolved, leg: leg))
             }
         }
-        if let start = airport(departure, airac) { add(departure, start) }
+        if let start = Airports.position(of: departure) { add(departure, start) }
 
         // Elements of field 15, without speed/level groups and DCT.
         var elements = route.split(separator: " ").map { String($0.split(separator: "/").first ?? $0) }
@@ -313,93 +352,116 @@ extension FlightPlan {
         var replaced: [[Waypoint]] = []
         var filedSID: String?, filedSTAR: String?
         if let sid = times.sid, let first = elements.first, sid != first,
-           !departureProcedure(sid, to: elements.dropFirst().first ?? first, airac).isEmpty {
-            let filed = departureProcedure(first, to: elements.dropFirst().first, airac)
+           !departureProcedure(sid, to: elements.dropFirst().first ?? first, when).isEmpty {
+            let filed = departureProcedure(first, to: elements.dropFirst().first, when)
             if filed.isEmpty {
                 elements.insert(sid, at: 0)
             } else {
                 filedSID = first
                 elements[0] = sid
-                let start = filed.first?.name == departure ? nil : airport(departure, airac)
+                let start = filed.first?.name == departure ? nil : Airports.position(of: departure)
                 replaced.append((start.map { [Waypoint(name: departure, position: $0)] } ?? []) + filed)
             }
         }
         if let star = times.star, let last = elements.last, star != last,
-           !arrivalProcedure(star, from: nil, airac).isEmpty {
+           !arrivalProcedure(star, from: last, when).isEmpty {
             let before = elements.count >= 2 ? elements[elements.count - 2] : nil
-            let filed = arrivalProcedure(last, from: before, airac)
+            let filed = arrivalProcedure(last, from: before, when)
             if filed.isEmpty {
                 elements.append(star)
             } else {
                 filedSTAR = last
                 elements[elements.count - 1] = star
-                let end = filed.last?.name == destination ? nil : airport(destination, airac)
+                let end = filed.last?.name == destination ? nil : Airports.position(of: destination)
                 replaced.append(filed + (end.map { [Waypoint(name: destination, position: $0)] } ?? []))
             }
         }
 
-        var pendingAirway: String?
-        for (n, token) in elements.enumerated() {
-            let here = result.last?.position
-            if n == 0 {
-                let points = departureProcedure(token, to: elements.dropFirst().first, airac)
-                if !points.isEmpty {
-                    // SID: from the airport to the next route point.
-                    for point in points { add(point.name, point.position, point.source) }
-                    continue
-                }
-            }
-            if n == elements.count - 1 {
-                let points = arrivalProcedure(token, from: result.last?.name, airac)
-                if !points.isEmpty {
-                    for point in points { add(point.name, point.position, point.source) }
-                    continue
-                }
-            }
-            if let position = Self.coordinates(token) {
-                add(token, position)
-                continue
-            }
-            if let airac, airac.0.airways[token] != nil {
-                pendingAirway = token
-                continue
-            }
-            // Not in the AIRAC data: X-Plane's airways, when it has one.
-            if airac?.1[token] == nil, XPlaneAirways.has(token) {
-                pendingAirway = token
-                continue
-            }
-            guard let airac, let ids = airac.1[token], let here else { continue }
-            let target = ids.compactMap { id in airac.0.points[id].map { (id, $0) } }
-                .min { Geo.distance($0.1.position, here) < Geo.distance($1.1.position, here) }
-            guard let target else { continue }
-            if let airway = pendingAirway, let from = result.last?.name {
-                if airac.0.airways[airway] != nil,
-                   let path = Self.along(airway, from: from, near: here, to: target.0, airac.0) {
-                    for point in path { add(point.name, point.position) }
-                } else if let last = result.last,
-                          let fixes = XPlaneAirways.between(airway, from: last, to: Waypoint(name: token, position: target.1.position)) {
-                    for fix in fixes { add(fix.name, fix.position, .xplane) }
-                }
-            }
-            pendingAirway = nil
-            add(token, target.1.position)
+        let segments = elements.isEmpty ? [] : RouteResolver.route(
+            elements.joined(separator: " "), origin: departure, destination: destination, when: when
+        )
+        let named = Set(segments.compactMap(\.name))
+
+        // Filed points the data do not know before the first segment or after
+        // the last one (a SID or STAR not published, XORLO ROCKT2 at CYUL):
+        // the legs from and to the airports are straight lines, dotted.
+        func known(_ element: String?, _ segment: Segment?) -> Bool {
+            guard let element, let segment else { return true }
+            return [segment.name, segment.start.name, segment.end.name].contains(element)
         }
-        if let end = airport(destination, airac) { add(destination, end) }
+        let skippedFirst = !known(elements.first, segments.first)
+        let skippedLast = !known(elements.last, segments.last)
+        if skippedFirst, let first = segments.first {
+            add(first.start.name ?? "", first.start.position, resolved: false)
+        }
+
+        // The field 15 of each segment, in order: around its airway or track
+        // (OTBOR N147 TRK), else the filed points of a direct leg.
+        var cursor = 0
+        func leg(of segment: Segment) -> [String] {
+            func around(_ k: Int) -> [String] {
+                cursor = k
+                return [k > 0 ? elements[k - 1] : nil, elements[k], k + 1 < elements.count ? elements[k + 1] : nil]
+                    .compactMap { $0 }
+            }
+            if let name = segment.name, let k = elements[cursor...].firstIndex(of: name) { return around(k) }
+            if let end = segment.end.name, let k = elements[cursor...].firstIndex(of: end) {
+                cursor = k
+                return [k > 0 ? elements[k - 1] : nil, end].compactMap { $0 }
+            }
+            return []
+        }
+
+        for segment in segments {
+            let leg = leg(of: segment)
+            add(segment.start.name ?? "", segment.start.position)
+            // An airway the data do not know: X-Plane's, when it has it;
+            // otherwise a straight line, dotted.
+            var resolved = segment.resolved
+            if segment.name == nil, let from = result.last,
+               let airway = Self.airway(between: segment.start.name, and: segment.end.name, in: elements),
+               let fixes = XPlaneAirways.between(
+                   airway, from: from, to: Waypoint(name: segment.end.name ?? "", position: segment.end.position)
+               ) {
+                for fix in fixes { add(fix.name, fix.position, .xplane, leg: leg) }
+                resolved = true
+            }
+            add(segment.end.name ?? "", segment.end.position, resolved: resolved, leg: leg)
+        }
+        if let end = Airports.position(of: destination) { add(destination, end, resolved: !skippedLast) }
         return PlanRoute(points: result, replaced: replaced, filedSID: filedSID, filedSTAR: filedSTAR)
+    }
+
+    /// The EOBT ("2026-11-15 13:20", UTC) in seconds since 1970, which
+    /// selects the AIRAC cycles; nil (the latest data) when unreadable.
+    static func date(_ eobt: String) -> Double? {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.date(from: String(eobt.prefix(16)))?.timeIntervalSince1970
+    }
+
+    /// The airway filed between two consecutive points of the route (`A
+    /// UL612 B`), if any.
+    static func airway(between start: String?, and end: String?, in elements: [String]) -> String? {
+        guard let start, let end, elements.count >= 3 else { return nil }
+        for k in 0..<(elements.count - 2) where elements[k] == start && elements[k + 2] == end {
+            let token = elements[k + 1]
+            if XPlaneAirways.has(token) { return token }
+        }
+        return nil
     }
 
     /// The points of a SID up to the route point `to` (or to its end when it
     /// does not reach it: a SID given by ATC may end elsewhere); empty when
     /// `token` is not a SID of the departure airport.
-    private func departureProcedure(_ token: String, to next: String?, _ airac: (AiracIndex, [String: [String]])?) -> [Waypoint] {
-        if let airac, let legs = Self.procedure(token, at: departure, in: airac.0.departures) {
-            var points = Self.walk(legs, airac.0, to: next)
-            if points.isEmpty { points = Self.walk(legs, airac.0) }
-            return points.map { Waypoint(name: $0.name, position: $0.position) }
-        }
-        if let fixes = Procedures.departure(token, at: departure, to: next) {
-            return fixes.map { Waypoint(name: $0.name, position: $0.position, source: .local) }
+    private func departureProcedure(_ token: String, to next: String?, _ when: Double?) -> [Waypoint] {
+        let route = [token, next].compactMap { $0 }.joined(separator: " ")
+        let segments = RouteResolver.route(route, origin: departure, destination: nil, when: when)
+            .filter { $0.name == token }
+        if let first = segments.first {
+            return ([first.start] + segments.map(\.end)).map { Waypoint(name: $0.name ?? "", position: $0.position) }
         }
         return []
     }
@@ -407,104 +469,13 @@ extension FlightPlan {
     /// The points of a STAR from the route point `from` (or from its start
     /// when it does not begin there); empty when `token` is not a STAR of the
     /// destination.
-    private func arrivalProcedure(_ token: String, from previous: String?, _ airac: (AiracIndex, [String: [String]])?) -> [Waypoint] {
-        if let airac, let legs = Self.procedure(token, at: destination, in: airac.0.arrivals) {
-            var points = Self.walk(legs, airac.0, from: previous)
-            if points.isEmpty { points = Self.walk(legs, airac.0) }
-            return points.map { Waypoint(name: $0.name, position: $0.position) }
-        }
-        if let fixes = Procedures.arrival(token, at: destination, from: previous) {
-            return fixes.map { Waypoint(name: $0.name, position: $0.position, source: .local) }
+    private func arrivalProcedure(_ token: String, from previous: String?, _ when: Double?) -> [Waypoint] {
+        let route = [previous, token].compactMap { $0 }.joined(separator: " ")
+        let segments = RouteResolver.route(route, origin: nil, destination: destination, when: when)
+            .filter { $0.name == token }
+        if let first = segments.first {
+            return ([first.start] + segments.map(\.end)).map { Waypoint(name: $0.name ?? "", position: $0.position) }
         }
         return []
-    }
-
-    private func airport(_ code: String, _ airac: (AiracIndex, [String: [String]])?) -> LatLon? {
-        airac?.1[code]?.compactMap { airac?.0.points[$0] }.first?.position ?? Airports.position(of: code)
-    }
-
-    /// The legs of a SID or STAR (LANVI7A at LFPG). When the AIRAC data is
-    /// older or newer than the plan, the revision number differs (LANVI6A):
-    /// the same point and suffix letter with another number is taken.
-    private static func procedure(_ designator: String, at airport: String, in table: [String: [[String]]]) -> [[String]]? {
-        if let legs = table["\(designator)@\(airport)"] { return legs }
-        guard let match = designator.wholeMatch(of: #/([A-Z]{2,5})\d([A-Z]?)/#) else { return nil }
-        let candidates = table.keys.filter { key in
-            guard let m = key.wholeMatch(of: #/([A-Z]{2,5})\d([A-Z]?)@([A-Z0-9]{4})/#) else { return false }
-            return m.1 == match.1 && m.2 == match.2 && m.3 == airport
-        }
-        return candidates.sorted().last.flatMap { table[$0] }
-    }
-
-    /// Points of an airway strictly between the point named `from` (nearest
-    /// `near`) and the point `to`, along its segments (either direction).
-    private static func along(_ airway: String, from: String, near: LatLon, to: String, _ index: AiracIndex) -> [AiracIndex.Point]? {
-        guard let segments = index.airways[airway] else { return nil }
-        var graph: [String: [String]] = [:]
-        for s in segments where s.count == 2 {
-            graph[s[0], default: []].append(s[1])
-            graph[s[1], default: []].append(s[0])
-        }
-        let starts = graph.keys.filter { index.points[$0]?.name == from }
-            .sorted { Geo.distance(index.points[$0]!.position, near) < Geo.distance(index.points[$1]!.position, near) }
-        guard let start = starts.first else { return nil }
-        let targetName = index.points[to]?.name
-        var previous: [String: String] = [start: start]
-        var queue = [start]
-        while !queue.isEmpty {
-            let node = queue.removeFirst()
-            if node == to || index.points[node]?.name == targetName, node != start {
-                var path: [String] = []
-                var cursor = previous[node]!
-                while cursor != start { path.append(cursor); cursor = previous[cursor]! }
-                return path.reversed().compactMap { index.points[$0] }
-            }
-            for next in graph[node] ?? [] where previous[next] == nil {
-                previous[next] = node
-                queue.append(next)
-            }
-        }
-        return nil
-    }
-
-    /// Points of a procedure, following its legs: a SID from where it starts
-    /// to the point named `to`, a STAR from the point named `from` to its end.
-    private static func walk(_ legs: [[String]], _ index: AiracIndex, to: String? = nil, from: String? = nil) -> [AiracIndex.Point] {
-        var next: [String: [String]] = [:]
-        var incoming = Set<String>()
-        for leg in legs where leg.count == 2 {
-            next[leg[0], default: []].append(leg[1])
-            incoming.insert(leg[1])
-        }
-        let sources = from.map { name in next.keys.filter { index.points[$0]?.name == name } }
-            ?? next.keys.filter { !incoming.contains($0) }
-        for source in sources.sorted() {
-            var previous: [String: String] = [source: source]
-            var queue = [source]
-            var end: String?
-            while !queue.isEmpty {
-                let node = queue.removeFirst()
-                if let to, index.points[node]?.name == to { end = node; break }
-                if to == nil, next[node] == nil { end = node; break }
-                for n in next[node] ?? [] where previous[n] == nil {
-                    previous[n] = node
-                    queue.append(n)
-                }
-            }
-            guard let end else { continue }
-            var path = [end]
-            var cursor = end
-            while cursor != source { cursor = previous[cursor]!; path.append(cursor) }
-            return path.reversed().compactMap { index.points[$0] }
-        }
-        return []
-    }
-
-    /// 46N001E, 4620N00105E.
-    private static func coordinates(_ token: String) -> LatLon? {
-        guard let match = token.wholeMatch(of: #/(\d{2})(\d{2})?([NS])(\d{3})(\d{2})?([EW])/#) else { return nil }
-        let lat = Double(match.1)! + (match.2.flatMap { Double($0) } ?? 0) / 60
-        let lon = Double(match.4)! + (match.5.flatMap { Double($0) } ?? 0) / 60
-        return LatLon(latitude: match.3 == "S" ? -lat : lat, longitude: match.6 == "W" ? -lon : lon)
     }
 }

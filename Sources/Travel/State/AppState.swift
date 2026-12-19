@@ -214,6 +214,15 @@ final class AppState {
     private(set) var flightPlans: [FlightPlan] = []
     /// Their routes, placed on the map (in the background: the navaid table is large).
     private(set) var planRoutes: [String: PlanRoute] = [:]
+    /// The leg of a plan hovered on the map: its field 15 is shown in bold.
+    var hoveredLeg: HoveredLeg?
+
+    struct HoveredLeg: Equatable {
+        /// The plan (`FlightPlan.id`).
+        var plan: String
+        /// The field 15 of the leg (`Waypoint.leg`).
+        var leg: [String]
+    }
 
     /// Runway designators and stands of the airports of the loaded plans (OSM).
     private(set) var airportLayouts: [String: AirportLayout] = [:]

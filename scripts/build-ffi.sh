@@ -1,16 +1,17 @@
 #!/bin/sh
-# Builds Travel's Rust libraries (ffi/: datalink, voracious, uplink1030, at the
+# Builds Travel's Rust libraries (ffi/: datalink, voracious, uplink1030, thrust, at the
 # versions ffi/Cargo.toml names) into one static library, and the Swift API
 # of each from its metadata (UniFFI):
 #   Vendor/TravelFFI/TravelFFI.xcframework   the library and the C headers
 #   Vendor/Datalink/Datalink.swift
 #   Vendor/VoraciousFFI/VoraciousFFI.swift
 #   Vendor/Uplink1030/Uplink1030.swift
+#   Vendor/ThrustFFI/ThrustFFI.swift
 # One library, so one Rust runtime and one copy of shared dependencies.
 # Apple silicon; UNIVERSAL=1 adds Intel (GitHub Actions; needs its Rust
 # target). Needs Rust (cargo) and Xcode.
 # Repositories next to this one (or DATALINK=path, DESPERADO=path,
-# UPLINK1030=path) are used
+# UPLINK1030=path, THRUST=path) are used
 # instead of the pinned versions, to work on them together; =release keeps
 # the pinned version.
 set -e
@@ -37,6 +38,13 @@ if [ "$UPLINK1030" != release ] && [ -d "$UPLINK1030/crates/uplink1030-ffi" ]; t
     echo "uplink1030 from $UPLINK1030"
     set -- "$@" --config "patch.'https://github.com/xoolive/uplink1030'.uplink1030-ffi.path=\"$UPLINK1030/crates/uplink1030-ffi\""
 fi
+THRUST="${THRUST:-$ROOT/../thrust}"
+if [ "$THRUST" != release ] && [ -d "$THRUST/crates/thrust-ffi" ]; then
+    THRUST="$(cd "$THRUST" && pwd)"
+    echo "thrust from $THRUST"
+    set -- "$@" --config "patch.'https://github.com/xoolive/thrust'.thrust-ffi.path=\"$THRUST/crates/thrust-ffi\"" \
+        --config "patch.'https://github.com/xoolive/thrust'.traffic-thrust.path=\"$THRUST/crates/thrust\""
+fi
 cd ffi
 
 TARGETS="aarch64-apple-darwin"
@@ -62,10 +70,11 @@ cp "$WORK"/generated/*FFI.h "$WORK/headers/"
 cat "$WORK"/generated/*FFI.modulemap > "$WORK/headers/module.modulemap"
 
 rm -rf "$ROOT/Vendor/TravelFFI" "$ROOT/Vendor/Datalink/DatalinkFFI.xcframework"
-mkdir -p "$ROOT/Vendor/TravelFFI" "$ROOT/Vendor/Datalink" "$ROOT/Vendor/VoraciousFFI" "$ROOT/Vendor/Uplink1030"
+mkdir -p "$ROOT/Vendor/TravelFFI" "$ROOT/Vendor/Datalink" "$ROOT/Vendor/VoraciousFFI" "$ROOT/Vendor/Uplink1030" "$ROOT/Vendor/ThrustFFI"
 xcodebuild -create-xcframework -library "$WORK/libtravel_ffi.a" -headers "$WORK/headers" \
     -output "$ROOT/Vendor/TravelFFI/TravelFFI.xcframework" >/dev/null
 cp "$WORK/generated/datalink_ffi.swift" "$ROOT/Vendor/Datalink/Datalink.swift"
 cp "$WORK/generated/voracious_ffi.swift" "$ROOT/Vendor/VoraciousFFI/VoraciousFFI.swift"
 cp "$WORK/generated/uplink1030_ffi.swift" "$ROOT/Vendor/Uplink1030/Uplink1030.swift"
+cp "$WORK/generated/thrust_ffi.swift" "$ROOT/Vendor/ThrustFFI/ThrustFFI.swift"
 echo "$ROOT/Vendor/TravelFFI/TravelFFI.xcframework"

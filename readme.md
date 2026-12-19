@@ -17,9 +17,10 @@ Requires macOS 14 or later, Xcode (Swift 6 toolchain) and Rust.
 ./scripts/run.sh
 ```
 
-`build-ffi.sh` builds the Rust libraries (datalink, voracious) at the
-versions `ffi/Cargo.toml` pins, or from `datalink` and `desperado`
-repositories next to this one when they are there.
+`build-ffi.sh` builds the Rust libraries (datalink, voracious, uplink1030,
+thrust) at the versions `ffi/Cargo.toml` pins, or from `datalink`,
+`desperado`, `uplink1030` and `thrust` repositories next to this one when
+they are there.
 
 The script builds the Swift package, wraps the binary in `build/Travel.app`
 and opens it. Options are passed to the app:
@@ -48,10 +49,38 @@ be chosen in File > Aircraft Database: a `.csv` or `.csv.gz` table with
 `icao24`, `registration` and `typecode` columns, or a BaseStation `.sqb` file.
 The type code selects the aircraft icon, from the tangram icon set.
 
+## Flight plans
+
+Filed flight plans (B2B files) are drawn with the aircraft they name. Their
+route (ICAO field 15) is resolved by [thrust](https://github.com/xoolive/thrust)
+on the AIRAC data in effect at the EOBT, read from fixed folders:
+
+- `~/Documents/data/airac/eurocontrol_aixm/AIRAC_2612/`: EUROCONTROL AIXM,
+  one folder per cycle;
+- `~/Documents/data/airac/eaipchina/CN_AIP-DS_*.zip`: the AIP data set of
+  China, one archive per cycle.
+
+The cycle of each provider in effect at the date is read when first needed
+(the closest one when it is missing), and the providers are merged: a route
+from Europe to Beijing is resolved on both. Also read:
+
+- `~/Documents/data/airac/aiploader/<country>/<date>.tar.zst`: the archives
+  of aiploader (Japan with its procedures, Korea, Kazakhstan, Uzbekistan,
+  Turkmenistan);
+- `~/Documents/data/airac/faa_nasr/28DaySubscription_Effective_*.zip`: the FAA NASR
+  (United States, Alaska: R338);
+- `~/Documents/data/travel/nat/<date>.json`: the North Atlantic Tracks of
+  the flights (`NATD`).
+
+What they do not cover comes from X-Plane's airways, or is a straight leg,
+dotted on the map.
+
 ## Views
 
 - **Map**: a MapKit globe. Selecting a target draws its trajectory; reception
-  gaps longer than five minutes are bridged with a dashed line.
+  gaps longer than five minutes are bridged with a dashed line. The navaid
+  button shows VORs, DMEs and airports, with their chart symbols and a card
+  on hover.
 - **Detail**: selecting a target turns the side panel into its current state
   and plots of altitude, speed, vertical rate and directions. Click or drag in
   a plot to move the clock.
