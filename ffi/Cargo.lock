@@ -2155,8 +2155,8 @@ dependencies = [
 
 [[package]]
 name = "thrust-ffi"
-version = "0.2.3"
-source = "git+https://github.com/xoolive/thrust?rev=c27f8e5e79e316d580338b4a3bc21a06a4d3a40f#c27f8e5e79e316d580338b4a3bc21a06a4d3a40f"
+version = "0.3.0"
+source = "git+https://github.com/xoolive/thrust?tag=v0.3.0#73151136524a4e0bcfc892a23d9e51b31cc9e6a2"
 dependencies = [
  "chrono",
  "serde_json",
@@ -2314,8 +2314,8 @@ dependencies = [
 
 [[package]]
 name = "traffic-thrust"
-version = "0.2.3"
-source = "git+https://github.com/xoolive/thrust?rev=c27f8e5e79e316d580338b4a3bc21a06a4d3a40f#c27f8e5e79e316d580338b4a3bc21a06a4d3a40f"
+version = "0.3.0"
+source = "git+https://github.com/xoolive/thrust?tag=v0.3.0#73151136524a4e0bcfc892a23d9e51b31cc9e6a2"
 dependencies = [
  "chrono",
  "csv",
