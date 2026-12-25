@@ -51,12 +51,57 @@ enum Airports {
 
     /// The IATA code (TLS for LFBO), if known.
     static func iata(of code: String) -> String? {
-        iataCodes[code.trimmingCharacters(in: .whitespaces).uppercased()]
+        let code = code.trimmingCharacters(in: .whitespaces).uppercased()
+        return iataCodes[code] ?? closedByICAO[code]?.iata
     }
 
     /// Elevation (ft) of the airport with this ICAO code, if known.
     static func elevation(of code: String) -> Double? {
-        elevations[code.trimmingCharacters(in: .whitespaces).uppercased()]
+        let code = code.trimmingCharacters(in: .whitespaces).uppercased()
+        return elevations[code] ?? closedByICAO[code]?.altitude
+    }
+
+    // MARK: Airports replaced under the same code
+
+    /// An airport closed when a new one took its codes: Kai Tak was VHHH/HKG
+    /// until Chek Lap Kok opened; it is VHHX since.
+    struct Move: Sendable {
+        /// The codes the new airport took (ICAO, IATA).
+        var codes: [String]
+        /// Seconds since 1970: the first moment the new airport was in use.
+        var since: Double
+        /// The old airport, under its code since closing.
+        var old: Entry
+    }
+
+    /// Positions and elevations from OurAirports' closed airports
+    /// (HK-0099, GR-0098). Flighty knows only the new airports: a 1998 flight
+    /// to HKG is stored as Chek Lap Kok.
+    static let moves: [Move] = [
+        // Kai Tak closed after its last departure in the night of 5 to
+        // 6 July 1998; Chek Lap Kok opened that morning (6 July 00:00 HKT).
+        Move(codes: ["VHHH", "HKG"], since: 899_654_400,
+             old: closed("VHHX", "HKG", "Hong Kong Kai Tak", "Hong Kong", 22.320304, 114.198074, 28)),
+        // Hellinikon closed in the night of 27 to 28 March 2001; Spata opened
+        // on the 28th (00:00 EEST).
+        Move(codes: ["LGAV", "ATH"], since: 985_726_800,
+             old: closed("LGAT", "ATH", "Athens Hellinikon", "Greece", 37.891620, 23.730211, 69)),
+    ]
+
+    private static func closed(_ icao: String, _ iata: String, _ name: String, _ country: String,
+                               _ latitude: Double, _ longitude: Double, _ altitude: Double) -> Entry {
+        Entry(icao: icao, iata: iata, name: name, country: country,
+              position: LatLon(latitude: latitude, longitude: longitude), altitude: altitude,
+              folded: fold(name + " " + country))
+    }
+
+    private static let closedByICAO: [String: Entry] = Dictionary(moves.map { ($0.old.icao, $0.old) }) { first, _ in first }
+
+    /// The airport a code meant at `time`: the closed one when the code
+    /// belonged to it then (VHHX for VHHH on 4 July 1998), else nil.
+    static func replaced(code: String, at time: Double) -> Entry? {
+        let code = code.trimmingCharacters(in: .whitespaces).uppercased()
+        return moves.first { $0.codes.contains(code) && time < $0.since }?.old
     }
 
     private static let positions: [String: LatLon] = {
@@ -134,9 +179,10 @@ enum Airports {
 
     /// The airport of an ICAO code, else of an IATA code (Flighty gives the
     /// IATA code of airports without an ICAO one in its data, MLH for LFSB).
+    /// Closed airports (VHHX) by their own ICAO code only: HKG is the new one.
     static func entry(code: String) -> Entry? {
         let code = code.uppercased()
-        return byICAO[code] ?? byIATA[code]
+        return byICAO[code] ?? closedByICAO[code] ?? byIATA[code]
     }
 
     /// The closest airport to a position, if any is that close (metres).
@@ -192,6 +238,6 @@ enum Airports {
     static func position(of code: String) -> LatLon? {
         let code = code.trimmingCharacters(in: .whitespaces).uppercased()
         guard code.count == 4, code.allSatisfy({ $0.isLetter }) else { return nil }
-        return positions[code]
+        return positions[code] ?? closedByICAO[code]?.position
     }
 }

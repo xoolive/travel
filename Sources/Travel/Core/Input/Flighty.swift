@@ -25,6 +25,8 @@ struct OwnFlight: Sendable, Equatable {
     /// (a flight entered by hand without times is at local midnight).
     var originTimeZone: TimeZone?
     var isCancelled = false
+    /// Flighty's own identifier of the flight (a UUID), when read from it.
+    var flightyID: String?
 
     /// Entered by hand with a date only: Flighty stores local midnight at the
     /// departure airport, and no other time.
@@ -57,7 +59,14 @@ struct OwnFlight: Sendable, Equatable {
         var inBlockActual: Double?
     }
 
-    var id: String { "\(number)@\(Int(departure))" }
+    /// The number and departure. Flights without a number take Flighty's
+    /// identifier: two legs entered by hand on the same day, in the same time
+    /// zone, have the same local midnight (NCE–FRA and FRA–PEK on 26 June
+    /// 1998), the same route at times too (NCE–ORY twice on 1 June 1996).
+    var id: String {
+        guard number.isEmpty else { return "\(number)@\(Int(departure))" }
+        return flightyID ?? "\(origin)-\(destination)@\(Int(departure))"
+    }
 
     /// Whether `t` falls during the flight, with half an hour either side.
     func covers(_ t: Double) -> Bool {
@@ -86,7 +95,7 @@ enum Flighty {
                f.departureScheduleRunwayEstimated, f.departureScheduleRunwayActual,
                f.arrivalScheduleRunwayEstimated, f.arrivalScheduleRunwayActual,
                f.arrivalScheduleGateOriginal, f.arrivalScheduleGateEstimated, f.arrivalScheduleGateActual,
-               f.departureGate, f.arrivalGate, a.latitude, a.longitude, a.timeZoneIdentifier, coalesce(f.isCancelled, 0)
+               f.departureGate, f.arrivalGate, a.latitude, a.longitude, a.timeZoneIdentifier, coalesce(f.isCancelled, 0), f.id
         FROM Flight f
         JOIN UserFlight u ON u.flightId = f.id AND u.isMyFlight = 1 AND u.deleted IS NULL
         JOIN User me ON me.remoteId = u.userId
@@ -112,7 +121,7 @@ enum Flighty {
                NULL, f.departureScheduleRunwayActual,
                NULL, f.arrivalScheduleRunwayActual,
                f.arrivalScheduleGateOriginal, NULL, f.arrivalScheduleGateActual,
-               f.departureGate, f.arrivalGate, a.latitude, a.longitude, a.timeZoneIdentifier, coalesce(f.isCancelled, 0)
+               f.departureGate, f.arrivalGate, a.latitude, a.longitude, a.timeZoneIdentifier, coalesce(f.isCancelled, 0), f.id
         FROM ManualFlight f
         JOIN UserManualFlight u ON u.flightId = f.id AND u.isMyFlight = 1 AND u.deleted IS NULL
         JOIN User me ON me.remoteId = u.userId
@@ -184,10 +193,23 @@ enum Flighty {
         return result
     }()
 
+    /// Flighty's city of a code; for an airport closed since (VHHX), that of
+    /// the airport which took its codes, under the old airport's name.
+    static func city(_ code: String) -> City? {
+        let code = code.uppercased()
+        if let city = cities[code] { return city }
+        guard let move = Airports.moves.first(where: { $0.old.icao == code }),
+              var city = move.codes.lazy.compactMap({ cities[$0] }).first
+        else { return nil }
+        city.city = move.old.name
+        city.isAmbiguous = false
+        return city
+    }
+
     /// "Paris CDG", "Toulouse": the city, with the IATA code when the city
     /// has several main airports; the code itself when Flighty does not know it.
     static func place(_ code: String) -> String {
-        guard let city = cities[code.uppercased()] else { return code }
+        guard let city = city(code) else { return code }
         guard city.isAmbiguous, let iata = city.iata else { return city.city }
         return "\(city.city) \(iata)"
     }
@@ -244,9 +266,28 @@ enum Flighty {
                 originPosition: LatLon(latitude: sqlite3_column_double(statement, 22),
                                        longitude: sqlite3_column_double(statement, 23)),
                 originTimeZone: text(24).flatMap(TimeZone.init(identifier:)),
-                isCancelled: sqlite3_column_int(statement, 25) != 0
-            ))
+                isCancelled: sqlite3_column_int(statement, 25) != 0,
+                flightyID: text(26)
+            ).movedAirports())
         }
         return flights
+    }
+}
+
+extension OwnFlight {
+    /// The airports as they were on the day: Flighty stores a flight to HKG
+    /// of 4 July 1998 at Chek Lap Kok, which opened on the 6th; it becomes
+    /// Kai Tak (VHHX).
+    func movedAirports() -> OwnFlight {
+        var flight = self
+        if let old = Airports.replaced(code: origin, at: departure) {
+            flight.origin = old.icao
+            flight.originPosition = old.position
+        }
+        if let old = Airports.replaced(code: destination, at: arrival) {
+            flight.destination = old.icao
+            flight.destinationPosition = old.position
+        }
+        return flight
     }
 }

@@ -36,7 +36,9 @@ struct NavaidCard: View {
                         .foregroundStyle(.secondary)
                 }
                 Spacer()
-                if navaid.kind.hasVOR, navaid.frequency != nil, !receivers.isEmpty {
+                // A VOR on the air today: not one withdrawn since (PGS at
+                // Roissy, a DME only), whose frequency only pairs the DME.
+                if navaid.hadVOR(at: nil), navaid.frequency != nil, !receivers.isEmpty {
                     Menu {
                         ForEach(receivers, id: \.id) { receiver in
                             if receiver.receiving {
@@ -71,7 +73,7 @@ struct NavaidCard: View {
             Divider()
             VStack(alignment: .leading, spacing: 3) {
                 if let channel = navaid.channel {
-                    DetailRow("DME channel", channel + (navaid.kind.hasVOR ? "" : " (paired VHF)"))
+                    DetailRow("DME channel", channel + (navaid.hadVOR(at: nil) ? "" : " (paired VHF)"))
                 }
                 // Declination, then range, on one line: the values' space
                 // shared in two columns.

@@ -146,7 +146,7 @@ struct DetailHeader: View {
         guard let seconds = eobt.flatMap({ FlightPlan.date($0) }) ?? time else { return nil }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_GB")
-        formatter.timeZone = Flighty.cities[airport.uppercased()]?.timeZone ?? TimeZone(identifier: "UTC")
+        formatter.timeZone = Flighty.city(airport)?.timeZone ?? TimeZone(identifier: "UTC")
         formatter.dateFormat = "d MMMM yyyy (EEE.)"
         return formatter.string(from: Date(timeIntervalSince1970: seconds))
     }

@@ -104,7 +104,7 @@ enum History {
         // Where each flight's airports are, for comparing cities.
         var places: [String: (LatLon?, LatLon?)] = [:]
         var entries = flights.map { flight in
-            Entry(id: "flighty \(flight.number) \(flight.departure)", date: flight.offBlock, title: flight.number,
+            Entry(id: "flighty \(flight.id)", date: flight.offBlock, title: flight.number,
                   origin: Airports.entry(code: flight.origin)?.icao ?? flight.origin,
                   destination: Airports.entry(code: flight.destination)?.icao ?? flight.destination,
                   fromFlighty: true, files: [], flight: flight,
