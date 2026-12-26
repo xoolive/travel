@@ -1,22 +1,14 @@
 import Foundation
 import ThrustFFI
 
-/// Where the AIRAC data are, for now in fixed folders under
-/// `~/Documents/data/airac`: one per provider.
+/// Where the AIRAC data are: the folders of the settings (by default one
+/// per provider under `~/Documents/data/airac`).
 enum AiracData {
-    static let base = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/airac")
-    /// EUROCONTROL AIXM, one folder per cycle (`AIRAC_2612`).
-    static let eurocontrol = base.appendingPathComponent("eurocontrol_aixm")
-    /// The AIP data set of China, one archive per cycle (`CN_AIP-DS_*.zip`).
-    static let eaipchina = base.appendingPathComponent("eaipchina")
-    /// The archives of aiploader (Japan, Korea, Kazakhstan, Uzbekistan,
-    /// Turkmenistan): `<country>/<date>.tar.zst`.
-    static let aiploader = base.appendingPathComponent("aiploader")
-    /// FAA NASR subscription files (`28DaySubscription_Effective_*.zip`), as
-    /// downloaded by traffic (`[airac.faa.nasr]`).
-    static let nasr = base.appendingPathComponent("faa_nasr")
-    /// The North Atlantic Tracks of the flights, one file per date.
-    static let nat = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/travel/nat")
+    static var eurocontrol: URL { ResolverSettings.current.url(.eurocontrol) }
+    static var eaipchina: URL { ResolverSettings.current.url(.eaipchina) }
+    static var aiploader: URL { ResolverSettings.current.url(.aiploader) }
+    static var nasr: URL { ResolverSettings.current.url(.nasr) }
+    static var nat: URL { ResolverSettings.current.url(.nat) }
 }
 
 /// Flight plan routes resolved by thrust (Rust, through UniFFI), as the
@@ -28,26 +20,35 @@ enum AiracData {
 /// under a second for an archive of China, a few seconds for EUROCONTROL),
 /// then kept for the session.
 enum RouteResolver {
-    static let shared: Resolver = {
+    /// The resolver of the current settings, made again when they change.
+    static var shared: Resolver {
+        lock.lock()
+        defer { lock.unlock() }
+        if let resolver { return resolver }
+        let made = make(ResolverSettings.current)
+        resolver = made
+        return made
+    }
+
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var resolver: Resolver?
+
+    /// The data read again on the next route: the settings changed.
+    static func reload() {
+        lock.lock()
+        resolver = nil
+        lock.unlock()
+    }
+
+    private static func make(_ settings: ResolverSettings) -> Resolver {
         let resolver = Resolver()
-        let manager = FileManager.default
-        if manager.fileExists(atPath: AiracData.eurocontrol.path) {
-            resolver.eurocontrol(path: AiracData.eurocontrol.path)
-        }
-        if manager.fileExists(atPath: AiracData.eaipchina.path) {
-            resolver.eaipchina(path: AiracData.eaipchina.path)
-        }
-        if manager.fileExists(atPath: AiracData.aiploader.path) {
-            resolver.aiploader(path: AiracData.aiploader.path)
-        }
-        if manager.fileExists(atPath: AiracData.nasr.path) {
-            resolver.nasr(path: AiracData.nasr.path)
-        }
-        if manager.fileExists(atPath: AiracData.nat.path) {
-            resolver.nat(path: AiracData.nat.path)
-        }
+        if let url = settings.readable(.eurocontrol) { resolver.eurocontrol(path: url.path) }
+        if let url = settings.readable(.eaipchina) { resolver.eaipchina(path: url.path) }
+        if let url = settings.readable(.aiploader) { resolver.aiploader(path: url.path) }
+        if let url = settings.readable(.nasr) { resolver.nasr(path: url.path) }
+        if let url = settings.readable(.nat) { resolver.nat(path: url.path) }
         return resolver
-    }()
+    }
 
     /// The segments of a field 15 route, on the data in effect at `when`
     /// (seconds since 1970); empty without data.

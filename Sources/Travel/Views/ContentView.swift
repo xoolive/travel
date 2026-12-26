@@ -211,17 +211,22 @@ struct ContentView: View {
             .toggleStyle(.button)
             .help("Show the table of aircraft and ships")
 
-            Toggle(isOn: $state.showsNavaids) {
-                Image(nsImage: NavaidSymbol.toolbarIcon)
+            // The layers of the map: navaids, airports, aurora forecast.
+            Menu {
+                Toggle(isOn: $state.mapLayers.navaids) {
+                    Label { Text("Navaids") } icon: { Image(nsImage: NavaidSymbol.toolbarIcon) }
+                }
+                Toggle(isOn: $state.mapLayers.airports) {
+                    Label { Text("Airports") } icon: { Image(nsImage: AirportSymbol.toolbarIcon) }
+                }
+                Toggle(isOn: $state.showsAurora) {
+                    Label("Aurora Forecast", systemImage: "sparkles")
+                }
+            } label: {
+                Image(systemName: "square.3.layers.3d")
             }
-            .toggleStyle(.button)
-            .help("Show the radio navigation aids")
-
-            Toggle(isOn: $state.showsAurora) {
-                Image(systemName: "sparkles")
-            }
-            .toggleStyle(.button)
-            .help("Show the aurora forecast")
+            .menuIndicator(.hidden)
+            .help("Layers of the map: navaids, airports, aurora forecast")
 
             Menu {
                 Picker("Map style", selection: $style) {

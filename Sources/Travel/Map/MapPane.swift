@@ -24,9 +24,9 @@ struct MapPane: View {
             centerline: state.mineAlignment?.ongoing == true ? state.mineCenterline : [],
             aurora: state.showsAurora ? state.aurora : nil,
             historyMap: state.historyMap,
-            navaids: state.showsNavaids ? state.navaids : [],
+            navaids: state.shownNavaids,
             selectedNavaid: state.selectedNavaid,
-            showsAirports: state.showsNavaids,
+            showsAirports: state.mapLayers.airports,
             myLocation: state.myLocationMode == .off ? nil : state.here,
             vorFans: state.vorSessions.compactMap { session in
                 VorFan(session, declination: state.vorDeclination(session),

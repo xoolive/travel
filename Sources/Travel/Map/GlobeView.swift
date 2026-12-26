@@ -123,7 +123,9 @@ struct GlobeView: NSViewRepresentable {
         coordinator.onHoverPlanLeg = onHoverPlanLeg
         coordinator.syncVorFans(vorFans, on: map)
         coordinator.syncMyLocation(myLocation, on: map)
-        if coordinator.navaids.count != navaids.count || coordinator.selectedNavaid != selectedNavaid {
+        // Another set: its size, else its ends (VORs and DMEs swapped, data read again).
+        if coordinator.navaids.count != navaids.count || coordinator.selectedNavaid != selectedNavaid
+            || coordinator.navaids.first?.id != navaids.first?.id || coordinator.navaids.last?.id != navaids.last?.id {
             coordinator.navaids = navaids
             coordinator.selectedNavaid = selectedNavaid
             coordinator.syncNavaids(on: map)
@@ -259,7 +261,6 @@ struct GlobeView: NSViewRepresentable {
         var navaidHoverCard: NSView?
         var showsAirports = false
         var airportAnnotations: [String: AirportAnnotation] = [:]
-        var airportLabels = false
         var airportHeading = 0.0
         var shownVorFans: [VorFan] = []
         var vorFanOverlays: [MKOverlay] = []

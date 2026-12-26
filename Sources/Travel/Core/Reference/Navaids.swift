@@ -82,14 +82,9 @@ struct Navaid: Identifiable, Sendable, Equatable {
 }
 
 enum Navaids {
-    /// `TRAVEL_EARTH_NAV`, else traffic's copy next to this repository.
-    static var url: URL {
-        if let path = ProcessInfo.processInfo.environment["TRAVEL_EARTH_NAV"] {
-            return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
-        }
-        return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Documents/code/traffic/src/traffic/data/navdata/earth_nav.dat")
-    }
+    /// X-Plane's `earth_nav.dat` of the settings: `TRAVEL_EARTH_NAV`, else
+    /// traffic's copy next to this repository.
+    static var url: URL { ResolverSettings.current.url(.xplane) }
 
     /// The same station in two sources: within this distance, metres.
     static let samePlace = 2_000.0
@@ -102,10 +97,21 @@ enum Navaids {
         lock.lock()
         defer { lock.unlock() }
         if let loaded { return loaded }
-        var navaids = readEarthNav()
-        checkAgainstAirac(&navaids)
+        let settings = ResolverSettings.current
+        var navaids = settings.isEnabled(.xplane) ? readEarthNav() : []
+        if settings.isEnabled(.eurocontrol) { checkAgainstAirac(&navaids) }
         loaded = navaids
         return navaids
+    }
+
+    /// Read again next time: the settings changed.
+    static func reset() {
+        lock.lock()
+        loaded = nil
+        lock.unlock()
+        cyclesLock.lock()
+        cachedCycles = nil
+        cyclesLock.unlock()
     }
 
     /// The one with this identifier and frequency, nearest `near` when several
@@ -192,11 +198,19 @@ enum Navaids {
 
     /// AIRAC folders with a Navaid baseline, oldest first.
     /// The AIRAC cycles we have ("1901" … "2612"), from the folder names alone.
-    static let cycles: [String] = {
+    static var cycles: [String] {
+        cyclesLock.lock()
+        defer { cyclesLock.unlock() }
+        if let cachedCycles { return cachedCycles }
         let base = AiracData.eurocontrol
         let names = (try? FileManager.default.contentsOfDirectory(atPath: base.path)) ?? []
-        return names.filter { $0.hasPrefix("AIRAC_") }.map { String($0.dropFirst("AIRAC_".count)) }.sorted()
-    }()
+        let cycles = names.filter { $0.hasPrefix("AIRAC_") }.map { String($0.dropFirst("AIRAC_".count)) }.sorted()
+        cachedCycles = cycles
+        return cycles
+    }
+
+    private static let cyclesLock = NSLock()
+    nonisolated(unsafe) private static var cachedCycles: [String]?
 
     static var airacFolders: [URL] {
         let base = AiracData.eurocontrol

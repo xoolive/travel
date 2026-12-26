@@ -54,6 +54,7 @@ final class AircraftDatabase {
         }
         if let table {
             self.table = table
+            count = table.count
             if table.isEmpty { problem = "No aircraft found in \(source.label)" }
         } else if sqlite3_open_v2(path, &connection, SQLITE_OPEN_READONLY, nil) != SQLITE_OK
             || sqlite3_prepare_v2(
@@ -61,7 +62,22 @@ final class AircraftDatabase {
             ) != SQLITE_OK {
             problem = "Cannot read \(source.label)"
             statement = nil
+        } else {
+            var counting: OpaquePointer?
+            if sqlite3_prepare_v2(connection, "SELECT count(*) FROM Aircraft", -1, &counting, nil) == SQLITE_OK,
+               sqlite3_step(counting) == SQLITE_ROW {
+                count = Int(sqlite3_column_int64(counting, 0))
+            }
+            sqlite3_finalize(counting)
         }
+    }
+
+    /// How many aircraft it knows, when it could be read.
+    private(set) var count: Int?
+
+    /// When its file last changed.
+    var modified: Date? {
+        try? source.url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
     }
 
     deinit {

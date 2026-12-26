@@ -464,7 +464,7 @@ final class AppState {
         adoptPluggedReceivers()
         reloadOwnFlights()
         startUpcomingPlans()
-        if showsNavaids { loadNavaids() }
+        if mapLayers.navaids { loadNavaids() }
         // The globe turns towards where the Mac is, unless data came first.
         // Debugging: the map opens on the radials asked for at launch.
         if let focus = DebugRadials.focus { requestedFocus = focus }
@@ -604,12 +604,28 @@ final class AppState {
 
     // MARK: Radio navigation aids layer
 
-    /// VORs, DMEs and TACANs are shown: read the first time it is turned on.
-    /// Off at each launch (a dropped voracious file turns it on).
-    var showsNavaids = false {
+    /// What the layers menu of the map shows: the radio navaids (VORs,
+    /// DMEs, TACANs, all together) and the airports; the aurora forecast is
+    /// in the menu too (`showsAurora`). The airports on at launch, the navaids
+    /// off (read the first time they are turned on; a dropped voracious file
+    /// turns them on).
+    struct MapLayers: Equatable {
+        var navaids = false
+        var airports = true
+    }
+
+    var mapLayers = MapLayers() {
         didSet {
-            if showsNavaids { loadNavaids() } else { selectedNavaid = nil }
+            if mapLayers.navaids { loadNavaids() } else { selectedNavaid = nil }
         }
+    }
+
+    /// The navaids of the map, when their layer is on.
+    var shownNavaids: [Navaid] { mapLayers.navaids ? navaids : [] }
+
+    var showsNavaids: Bool {
+        get { mapLayers.navaids }
+        set { mapLayers.navaids = newValue }
     }
 
     private(set) var navaids: [Navaid] = []
@@ -1051,6 +1067,24 @@ final class AppState {
             navaids = all
             endActivity(activity, error: all.isEmpty ? "No navaid in \(Navaids.url.path)" : nil)
         }
+    }
+
+    // MARK: Navigation data settings
+
+    /// Where the navigation data are and which providers are read.
+    private(set) var resolverSettings = ResolverSettings.current
+
+    /// New settings: saved, the resolver and the navaids read again (the
+    /// plans already resolved keep their routes until fetched again).
+    func applyResolverSettings(_ settings: ResolverSettings) {
+        guard settings != resolverSettings else { return }
+        resolverSettings = settings
+        ResolverSettings.apply(settings)
+        RouteResolver.reload()
+        Navaids.reset()
+        navaids = []
+        selectedNavaid = nil
+        if mapLayers.navaids { loadNavaids() }
     }
 
     // MARK: Aurora forecast layer

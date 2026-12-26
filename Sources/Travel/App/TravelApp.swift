@@ -18,21 +18,6 @@ struct TravelApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open…") { chooseFiles(for: delegate.state) }
                     .keyboardShortcut("o")
-                Divider()
-                Menu("Aircraft Database") {
-                    let current = delegate.state.database
-                    Button((current.source == .jet1090 ? "✓ " : "") + "jet1090 Database") {
-                        delegate.state.useDatabase(.jet1090)
-                    }
-                    if case let .file(url) = current.source {
-                        Button("✓ " + url.lastPathComponent) {}
-                    }
-                    Button("Choose File…") { chooseDatabase(for: delegate.state) }
-                    if !current.problem.isEmpty {
-                        Divider()
-                        Text(current.problem)
-                    }
-                }
             }
             // Go ▸ Go to… (⌘G: Travel has no Find menu for it to clash with).
             CommandMenu("Go") {
@@ -42,6 +27,10 @@ struct TravelApp: App {
                     .keyboardShortcut("l")
                     .disabled(delegate.state.liveSources.isEmpty)
             }
+        }
+        // Travel ▸ Settings… (⌘,): aircraft database, navigation data.
+        Settings {
+            SettingsView(state: delegate.state)
         }
     }
 }
@@ -109,7 +98,7 @@ func chooseFiles(for state: AppState) {
 }
 
 @MainActor
-private func chooseDatabase(for state: AppState) {
+func chooseDatabase(for state: AppState) {
     let panel = NSOpenPanel()
     panel.allowsMultipleSelection = false
     panel.canChooseDirectories = false

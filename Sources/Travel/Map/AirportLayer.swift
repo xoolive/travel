@@ -7,29 +7,81 @@ final class AirportAnnotation: NSObject, MKAnnotation {
     let airport: Airports.Entry
     /// True bearing of the longest runway, when the thresholds are known.
     let runway: Double?
-    let isMajor: Bool
+    let tier: MapAirport.Tier
+    /// Drawn with its codes.
+    let label: Bool
     let coordinate: CLLocationCoordinate2D
 
-    init(_ airport: MapAirport) {
+    init(_ airport: MapAirport, label: Bool) {
         self.airport = airport.entry
         runway = airport.runway
-        isMajor = airport.isMajor
+        tier = airport.tier
+        self.label = label
         coordinate = CLLocationCoordinate2D(latitude: airport.entry.position.latitude, longitude: airport.entry.position.longitude)
     }
 }
 
 /// An airport as the map layer needs it: the table entry, the bearing of its
-/// longest runway, and whether it is a large one.
+/// longest runway, and how large it is.
 struct MapAirport: Sendable {
     var entry: Airports.Entry
     var runway: Double?
-    /// A runway of 8,000 ft or more: shown from further away.
-    var isMajor: Bool
+    var tier: Tier
+
+    /// How large an airport is, from its longest runway and whether airlines
+    /// serve it (an IATA code): the larger, the further away it shows.
+    enum Tier: Int, Comparable, Sendable {
+        /// A runway of 3,000 m or more, and airline service: the hubs.
+        case large
+        /// A runway of 8,000 ft or more.
+        case major
+        /// Airline service, on a shorter runway.
+        case served
+        /// Airfields.
+        case minor
+
+        static func < (a: Tier, b: Tier) -> Bool { a.rawValue < b.rawValue }
+
+        init(runway length: Double?, served: Bool) {
+            let length = length ?? 0
+            self = length >= 9_800 && served ? .large : length >= 8_000 ? .major : served ? .served : .minor
+        }
+
+        /// Shown below this camera distance (metres).
+        var shownBelow: Double {
+            switch self {
+            case .large: 5_000_000
+            case .major: 1_500_000
+            case .served: 700_000
+            case .minor: 400_000
+            }
+        }
+
+        /// Labelled below this camera distance (metres).
+        var labelledBelow: Double {
+            switch self {
+            case .large: 2_000_000
+            case .major: 800_000
+            case .served, .minor: 400_000
+            }
+        }
+
+        /// MapKit's priority when symbols collide: hubs over VORs, the
+        /// others under them; all under aircraft and radars.
+        var displayPriority: Float {
+            switch self {
+            case .large: 560
+            case .major: 550
+            case .served: 300
+            case .minor: 240
+            }
+        }
+    }
 
     /// Every airport of the table, read once.
     static let all: [MapAirport] = Airports.all.map { entry in
         let longest = Runways.longest(at: entry.icao)
-        return MapAirport(entry: entry, runway: longest?.bearing, isMajor: (longest?.length ?? 0) >= 8_000)
+        return MapAirport(entry: entry, runway: longest?.bearing, tier: Tier(runway: longest?.length, served: entry.iata != nil))
     }
 }
 
@@ -42,6 +94,24 @@ enum AirportSymbol {
     static let defaultBearing = 320.0
 
     private static var cache: [String: NSImage] = [:]
+
+    /// The symbol for menus, in the text colour: the circle and its runway.
+    static let toolbarIcon: NSImage = {
+        let image = NSImage(size: NSSize(width: 18, height: 18), flipped: false) { rect in
+            let c = NSPoint(x: rect.midX, y: rect.midY)
+            NSColor.black.set()
+            let circle = NSBezierPath(ovalIn: NSRect(x: c.x - 6, y: c.y - 6, width: 12, height: 12))
+            circle.lineWidth = 1.3
+            circle.stroke()
+            let bar = NSBezierPath(rect: NSRect(x: -1.2, y: -7.5, width: 2.4, height: 15))
+            bar.transform(using: AffineTransform(rotationByDegrees: -defaultBearing))
+            bar.transform(using: AffineTransform(translationByX: c.x, byY: c.y))
+            bar.fill()
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
 
     /// The symbol, its runway drawn at `angle` degrees clockwise from the
     /// top of the screen.
@@ -90,40 +160,36 @@ enum AirportSymbol {
 }
 
 extension GlobeView.Coordinator {
-    /// Above this camera distance (metres), no airport; below the second,
-    /// the airports without a long runway too; below the third, the labels.
-    static let airportsBelow = 1_500_000.0
-    static let minorAirportsBelow = 400_000.0
-    static let airportLabelsBelow = 600_000.0
-
-    /// The airports in view, at this zoom, while the navaid layer is on:
-    /// called when the layer is toggled and once the camera has settled.
+    /// The airports in view, at this zoom, while the airport layer is on:
+    /// the larger from further away (`MapAirport.Tier`). Called when the
+    /// layer is toggled and once the camera has settled.
     func syncAirports(on map: MKMapView) {
         let distance = map.camera.centerCoordinateDistance
-        let labels = distance < Self.airportLabelsBelow
         let heading = map.camera.heading
         var wanted: [String: MapAirport] = [:]
-        if showsAirports && distance < Self.airportsBelow {
+        if showsAirports && distance < MapAirport.Tier.large.shownBelow {
             let visible = map.visibleMapRect
             let view = visible.insetBy(dx: -visible.size.width / 4, dy: -visible.size.height / 4)
             for airport in MapAirport.all {
-                guard airport.isMajor || distance < Self.minorAirportsBelow else { continue }
+                guard distance < airport.tier.shownBelow else { continue }
                 let point = MKMapPoint(CLLocationCoordinate2D(latitude: airport.entry.position.latitude, longitude: airport.entry.position.longitude))
                 if view.contains(point) { wanted[airport.entry.icao] = airport }
             }
         }
         // The runways turn with the map.
         let turned = abs(heading - airportHeading) > 1
-        let stale = airportAnnotations.filter { id, _ in wanted[id] == nil || airportLabels != labels || turned }
+        func labelled(_ tier: MapAirport.Tier) -> Bool { distance < tier.labelledBelow }
+        let stale = airportAnnotations.filter { id, annotation in
+            wanted[id] == nil || annotation.label != labelled(annotation.tier) || turned
+        }
         if !stale.isEmpty {
             map.removeAnnotations(Array(stale.values))
             for id in stale.keys { airportAnnotations[id] = nil }
         }
-        airportLabels = labels
         airportHeading = heading
         var added: [AirportAnnotation] = []
         for (id, airport) in wanted where airportAnnotations[id] == nil {
-            let annotation = AirportAnnotation(airport)
+            let annotation = AirportAnnotation(airport, label: labelled(airport.tier))
             airportAnnotations[id] = annotation
             added.append(annotation)
         }
@@ -138,12 +204,10 @@ extension GlobeView.Coordinator {
                                at: hovered?.coordinate, on: map)
         }
         let angle = (annotation.runway ?? AirportSymbol.defaultBearing) - airportHeading
-        let image = AirportSymbol.image(for: annotation.airport, angle: angle, label: airportLabels)
+        let image = AirportSymbol.image(for: annotation.airport, angle: angle, label: annotation.label)
         view.image = image
         view.centerOffset = CGPoint(x: image.size.width / 2 - NavaidSymbol.center, y: 0)
-        // Large airports just under the VORs when crowded, the others under
-        // the DMEs; all under aircraft and radars.
-        view.displayPriority = MKFeatureDisplayPriority(rawValue: annotation.isMajor ? 550 : 240)
+        view.displayPriority = MKFeatureDisplayPriority(rawValue: annotation.tier.displayPriority)
         view.zPriority = .min
         view.collisionMode = .rectangle
         return view
