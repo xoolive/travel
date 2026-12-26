@@ -60,6 +60,10 @@ struct GlobeView: NSViewRepresentable {
     var centerline: [LatLon] = []
     /// Aurora forecast shown as shading, when the layer is on.
     var aurora: AuroraGrid?
+    /// GFS wind of one level: shading and particles, when the layer is on.
+    var wind: WindField?
+    /// Opacity of the wind shading, 0 to 1.
+    var windOpacity = 0.3
     /// The trips of the history filter, all at once.
     var historyMap: HistoryMap?
     /// Radio navigation aids, when the layer is on.
@@ -150,6 +154,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.syncRadars(radars, on: map)
         coordinator.syncMine(mineID, route: route, note: mineNote, centerline: centerline, on: map)
         coordinator.syncAurora(aurora, on: map)
+        coordinator.syncWind(wind, opacity: windOpacity, on: map)
         coordinator.syncHistoryMap(historyMap, on: map)
         coordinator.refreshIcons(on: map)
     }
@@ -212,6 +217,10 @@ struct GlobeView: NSViewRepresentable {
         var markLinks: [String: MKPolyline] = [:]
 
         var auroraOverlay: AuroraOverlay?
+        var windField: WindField?
+        var windOverlay: WindOverlay?
+        var windOpacity = 0.3
+        var windParticles: WindParticles?
         var historyMapOverlay: HistoryMapOverlay?
         var historyGroundOverlays: [HistoryGroundOverlay] = []
         weak var trackedMap: MKMapView?
@@ -480,6 +489,11 @@ struct GlobeView: NSViewRepresentable {
 
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if overlay is AuroraOverlay { return AuroraRenderer(overlay: overlay) }
+            if overlay is WindOverlay {
+                let renderer = WindRenderer(overlay: overlay)
+                renderer.alpha = windOpacity
+                return renderer
+            }
             if overlay is HistoryMapOverlay { return HistoryMapRenderer(overlay: overlay) }
             if overlay is HistoryGroundOverlay { return HistoryGroundRenderer(overlay: overlay) }
             if let renderer = historyHighlightRenderer(for: overlay) { return renderer }
@@ -631,8 +645,13 @@ struct GlobeView: NSViewRepresentable {
             }
         }
 
+        func mapView(_ mapView: MKMapView, regionWillChangeAnimated animated: Bool) {
+            windParticles?.pause()
+        }
+
         func mapView(_ mapView: MKMapView, regionDidChangeAnimated animated: Bool) {
             // Once the camera has settled, not during a gesture.
+            windParticles?.resume()
             applyStyle(to: mapView)
             syncSurfaces(surfaces, on: mapView)
             refreshHistoryMapZoom(on: mapView)

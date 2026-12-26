@@ -23,6 +23,8 @@ struct MapPane: View {
             mineNote: state.mineNote,
             centerline: state.mineAlignment?.ongoing == true ? state.mineCenterline : [],
             aurora: state.showsAurora ? state.aurora : nil,
+            wind: state.showsWind ? state.wind : nil,
+            windOpacity: state.windOpacity,
             historyMap: state.historyMap,
             navaids: state.shownNavaids,
             selectedNavaid: state.selectedNavaid,

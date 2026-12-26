@@ -136,6 +136,23 @@ struct ContentView: View {
             .padding([.trailing, .bottom], Layout.margin)
             .padding(.top, Layout.header + 4)
 
+            // The wind layer: its level above the map's compass, its scale
+            // left of the zoom buttons (above the clock when it shows).
+            if state.showsWind {
+                WindLevelSlider(state: state)
+                    .floatingPanel(corner: 12)
+                    .padding(.trailing, 12)
+                    .padding(.bottom, 70)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .transition(.opacity)
+                WindScale(state: state)
+                    .floatingPanel(corner: 12)
+                    .padding(.trailing, 132)
+                    .padding(.bottom, state.dataset != nil || state.replaysVorOnly ? Layout.clockHeight + 2 * Layout.margin : 12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+                    .transition(.opacity)
+            }
+
             if panelVisible {
                 SidePanel(state: state, showSources: $showSources)
                     .frame(width: Layout.panelWidth)
@@ -219,6 +236,9 @@ struct ContentView: View {
                 Toggle(isOn: $state.mapLayers.airports) {
                     Label { Text("Airports") } icon: { Image(nsImage: AirportSymbol.toolbarIcon) }
                 }
+                Toggle(isOn: $state.showsWind) {
+                    Label("Wind", systemImage: "wind")
+                }
                 Toggle(isOn: $state.showsAurora) {
                     Label("Aurora Forecast", systemImage: "sparkles")
                 }
@@ -226,7 +246,7 @@ struct ContentView: View {
                 Image(systemName: "square.3.layers.3d")
             }
             .menuIndicator(.hidden)
-            .help("Layers of the map: navaids, airports, aurora forecast")
+            .help("Layers of the map: navaids, airports, wind, aurora forecast")
 
             Menu {
                 Picker("Map style", selection: $style) {

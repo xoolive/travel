@@ -411,6 +411,7 @@ final class AppState {
             if oldValue != currentTime {
                 refresh()
                 refreshAurora()
+                refreshWind()
             }
         }
     }
@@ -1087,6 +1088,72 @@ final class AppState {
         if mapLayers.navaids { loadNavaids() }
     }
 
+    // MARK: Wind layer
+
+    /// GFS winds shown, at `windLevel`: off at launch. While on, the files of
+    /// the displayed day are fetched (and kept, with temperatures and
+    /// humidities) every 30 minutes, as new runs come out.
+    var showsWind = false {
+        didSet {
+            guard showsWind != oldValue else { return }
+            if showsWind { startWind() } else { windTask?.cancel(); windTask = nil; wind = nil; windKey = nil }
+        }
+    }
+    /// The pressure level shown (hPa), one of `GFS.levels`.
+    var windLevel = 250 {
+        didSet { if windLevel != oldValue { refreshWind() } }
+    }
+    /// Opacity of the speed shading (the particles stay as they are).
+    var windOpacity = 0.3
+    /// The wind of the level at the step nearest the displayed time.
+    private(set) var wind: WindField?
+    @ObservationIgnored private var windTask: Task<Void, Never>?
+    @ObservationIgnored private var windSteps: [GFS.Step] = []
+    @ObservationIgnored private var windKey: String?
+
+    private func startWind() {
+        windTask?.cancel()
+        windSteps = GFS.saved()
+        refreshWind()
+        windTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let self else { return }
+                let t = dataset == nil || currentTime == 0 ? Date().timeIntervalSince1970 : currentTime
+                let activity = beginActivity("Downloading GFS winds")
+                let (saved, steps) = await Task.detached(priority: .utility) { () -> (Int, [GFS.Step]) in
+                    let now = Date().timeIntervalSince1970
+                    let latest = await GFS.latestRun(before: now)
+                    // The day displayed, if it is still on AWS (about ten days).
+                    let wanted = GFS.steps(forDayOf: min(t, now), latestRun: latest)
+                    return (await GFS.fetch(wanted), GFS.saved())
+                }.value
+                endActivity(activity, error: steps.isEmpty ? "No GFS file for this day" : nil)
+                windSteps = steps
+                if saved > 0 { windKey = nil }
+                refreshWind()
+                try? await Task.sleep(for: .seconds(1800))
+            }
+        }
+    }
+
+    private func refreshWind() {
+        guard showsWind else { return }
+        let t = dataset == nil || currentTime == 0 ? Date().timeIntervalSince1970 : currentTime
+        guard let step = GFS.nearest(t, in: windSteps) else {
+            wind = nil
+            windKey = nil
+            return
+        }
+        let level = windLevel
+        let key = "\(step.local.path)|\(level)"
+        guard key != windKey else { return }
+        windKey = key
+        Task {
+            let field = await Task.detached(priority: .userInitiated) { WindField.read(step, hPa: level) }.value
+            if windKey == key { wind = field }
+        }
+    }
+
     // MARK: Aurora forecast layer
 
     /// The aurora layer is shown: off at launch, nothing fetched until it
@@ -1667,6 +1734,11 @@ final class AppState {
 
     /// Zooms on an airport: its runways when OSM gave them, else its
     /// position; its layout loaded if it was not.
+    /// The camera over a place, the view this wide (metres).
+    func look(at center: LatLon, extent: Double) {
+        requestedFocus = MapFocus(id: UUID(), center: center, extent: extent, frame: true, closest: 1000)
+    }
+
     func focus(airport icao: String) {
         requestLayout(icao)
         let ends = airportLayouts[icao]?.runways.map(\.position) ?? []

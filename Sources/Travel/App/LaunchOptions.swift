@@ -50,11 +50,24 @@ extension ContentView {
         }
         if !backfill.isEmpty { state.backfill(backfill) }
         if options.contains("--table") { state.showsTable = true }
+        // --wind [hPa]: the wind layer on, at that level (250 by default).
+        if let i = options.firstIndex(of: "--wind") {
+            if i + 1 < options.count, let level = Int(options[i + 1]), GFS.levels.contains(where: { $0.hPa == level }) {
+                state.windLevel = level
+            }
+            state.showsWind = true
+        }
         // As Go ▸ Go to… (⌘G) with this text: the first match.
         if let i = options.firstIndex(of: "--goto"), i + 1 < options.count,
            let airport = Airports.search(options[i + 1], limit: 1).first {
             try? await Task.sleep(for: .seconds(1))
             state.goTo(airport)
+        }
+        // --look lat lon km: the camera over that place, the view that wide.
+        if let i = options.firstIndex(of: "--look"), i + 3 < options.count,
+           let latitude = Double(options[i + 1]), let longitude = Double(options[i + 2]), let km = Double(options[i + 3]) {
+            try? await Task.sleep(for: .seconds(1))
+            state.look(at: LatLon(latitude: latitude, longitude: longitude), extent: km * 1000)
         }
         if options.contains("--zoom") {
             while state.dataset == nil { try? await Task.sleep(for: .milliseconds(200)) }
