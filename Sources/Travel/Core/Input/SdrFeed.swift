@@ -32,8 +32,7 @@ final class DayRecorder {
     /// The file of the day `date` falls in (UTC).
     static func url(folder: String, date: Date = Date()) -> URL {
         let day = dayFormat.string(from: date)
-        return FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Documents/data/travel/\(folder)/\(day.prefix(4))/\(day)_sdr.jsonl")
+        return History.folder.appendingPathComponent("\(folder)/\(day.prefix(4))/\(day)_sdr.jsonl")
     }
 
     func append(_ line: Data) {

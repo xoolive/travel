@@ -98,7 +98,8 @@ struct WindScale: View {
 
     /// "GFS 12z +3 h · valid 26 Dec 15:00 UTC", or why there is nothing.
     private var caption: String {
-        guard let field = state.wind else { return "No GFS data near this time" }
+        // Why, in the activities.
+        guard let field = state.wind else { return "GFS · no data" }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_GB")
         formatter.timeZone = TimeZone(identifier: "UTC")

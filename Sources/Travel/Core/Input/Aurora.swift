@@ -51,7 +51,7 @@ enum Aurora {
         if let path = ProcessInfo.processInfo.environment["TRAVEL_AURORA_DIR"] {
             return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/travel/aurora")
+        return History.folder.appendingPathComponent("aurora")
     }
 
     private static let stamp: DateFormatter = {

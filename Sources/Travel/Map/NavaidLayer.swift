@@ -27,7 +27,7 @@ enum NavaidSymbol {
     private static var cache: [String: NSImage] = [:]
 
     static func image(for navaid: Navaid, label: Bool, selected: Bool) -> NSImage {
-        let text = label ? navaid.ident + (navaid.frequency.map { String(format: " %.2f", $0) } ?? "") : ""
+        let text = label ? navaid.ident : ""
         let key = "\(navaid.kind.rawValue)|\(navaid.status)|\(text)|\(selected)"
         if let image = cache[key] { return image }
         let image = GlobeView.Coordinator.rasterized(drawn(navaid, text: text, selected: selected))
@@ -248,8 +248,8 @@ struct NavaidHoverContent: View {
                 Text(navaid.ident)
                     .font(.system(size: 14, weight: .bold, design: .monospaced))
                     .strikethrough(navaid.isWithdrawn)
-                if let frequency = navaid.frequency {
-                    Text(String(format: "%.2f MHz", frequency))
+                if let tuning = navaid.tuning(unit: true) {
+                    Text(tuning)
                         .font(.system(size: 13).monospacedDigit())
                         .foregroundStyle(.secondary)
                 }

@@ -156,7 +156,7 @@ struct SdrPanel: View {
                     recordToggle("Audio", \.wav, reception)
                     recordToggle("I/Q", \.iq, reception)
                 }
-                Text("~/Documents/data/travel/vor/ · JSONL, WAV (readable again), I/Q around each VOR (≈1.4 GB/h)")
+                Text("\(History.displayFolder)/vor/ · JSONL, WAV (readable again), I/Q around each VOR (≈1.4 GB/h)")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
                     .fixedSize(horizontal: false, vertical: true)

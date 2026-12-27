@@ -55,7 +55,7 @@ struct AirportLayout: Sendable, Equatable {
         if let path = ProcessInfo.processInfo.environment["TRAVEL_OSM_DIR"] {
             return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/travel/osm")
+        return History.folder.appendingPathComponent("osm")
     }
 
     static func cache(_ icao: String) -> URL { directory.appendingPathComponent("\(icao.uppercased()).json") }

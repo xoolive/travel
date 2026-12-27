@@ -63,6 +63,11 @@ extension ContentView {
             try? await Task.sleep(for: .seconds(1))
             state.goTo(airport)
         }
+        // --layers navaids,airports: the layers of the map shown.
+        if let i = options.firstIndex(of: "--layers"), i + 1 < options.count {
+            let layers = Set(options[i + 1].split(separator: ",").map(String.init))
+            state.mapLayers = AppState.MapLayers(navaids: layers.contains("navaids"), airports: layers.contains("airports"))
+        }
         // --look lat lon km: the camera over that place, the view that wide.
         if let i = options.firstIndex(of: "--look"), i + 3 < options.count,
            let latitude = Double(options[i + 1]), let longitude = Double(options[i + 2]), let km = Double(options[i + 3]) {
@@ -222,7 +227,7 @@ extension ContentView {
             for navaid in navaids { counts["\(navaid.kind.rawValue) \(navaid.status)", default: 0] += 1 }
             for (key, count) in counts.sorted(by: { $0.key < $1.key }) { print("  \(count)\t\(key)") }
             let idents = i + 1 < options.count && !options[i + 1].hasPrefix("--") ? options[i + 1].split(separator: ",").map(String.init) : []
-            for navaid in navaids where idents.contains(navaid.ident) || idents.contains(navaid.airacIdent ?? "-") {
+            for navaid in navaids where idents == ["*"] || idents.contains(navaid.ident) || idents.contains(navaid.airacIdent ?? "-") {
                 print(navaid.ident, navaid.name, navaid.kind.rawValue, navaid.frequency.map { String(format: "%.2f", $0) } ?? "-",
                       navaid.channel ?? "-", navaid.range.map { "\(Int($0)) NM" } ?? "-", navaid.declination.map { "\($0)°" } ?? "-",
                       String(format: "%.4f %.4f", navaid.position.latitude, navaid.position.longitude),

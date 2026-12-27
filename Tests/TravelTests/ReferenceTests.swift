@@ -46,6 +46,67 @@ import Testing
         #expect(plan.address == "484165")
     }
 
+    /// A fix by its first letters (AIRAC data on this computer only): NARAK,
+    /// for ⌘G.
+    @Test func fixByPrefix() throws {
+        guard FileManager.default.fileExists(atPath: AiracData.eurocontrol.path) else { return }
+        let fixes = try RouteResolver.shared.fixes(prefix: "NARA", when: nil)
+        #expect(fixes.contains { $0.code == "NARAK" }, "\(fixes.map(\.code))")
+    }
+
+    /// The country of a point, by the borders of Natural Earth; none at sea.
+    @Test func countryOfAPoint() throws {
+        let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+            .deletingLastPathComponent().appendingPathComponent("Resources/countries-50m.json")
+        let borders = try #require(CountryBorders(url: url))
+        #expect(borders.country(at: LatLon(latitude: 43.604, longitude: 1.444))?.a3 == "FRA")
+        #expect(borders.country(at: LatLon(latitude: 46.52, longitude: 6.63))?.name == "Switzerland")
+        // Lesotho, inside South Africa: a hole of South Africa
+        #expect(borders.country(at: LatLon(latitude: -29.5, longitude: 28.2))?.a3 == "LSO")
+        #expect(borders.country(at: LatLon(latitude: 45, longitude: -35)) == nil)
+    }
+
+    /// Coordinates pasted in ⌘G, in their usual forms.
+    @Test func coordinatesPasted() throws {
+        let toulouse = LatLon(latitude: 43.604, longitude: 1.444)
+        func near(_ text: String, _ expected: LatLon, _ tolerance: Double = 1e-3) -> Bool {
+            guard let p = CoordinatesText.parse(text) else { return false }
+            return abs(p.latitude - expected.latitude) < tolerance && abs(p.longitude - expected.longitude) < tolerance
+        }
+        #expect(near("43.604, 1.444", toulouse))
+        #expect(near("43.604 1.444", toulouse))
+        #expect(near("43,604 1,444", toulouse))
+        #expect(near("43.604,1.444", toulouse))
+        #expect(near("43°36'14.4\"N 1°26'38.4\"E", toulouse))
+        #expect(near("N 43°36.24' E 001°26.64'", toulouse))
+        #expect(near("433614N0012638E", toulouse))
+        #expect(near("43 36 14.4 N 1 26 38.4 E", toulouse))
+        #expect(near("1°26'38.4\"E 43°36'14.4\"N", toulouse))
+        let sydney = LatLon(latitude: -33.9, longitude: 151.2)
+        #expect(near("-33.9 151.2", sydney))
+        #expect(near("33.9S 151.2E", sydney))
+        #expect(near("43°36'N 1°26'O", LatLon(latitude: 43.6, longitude: -26.0 / 60 - 1)))
+        // not coordinates
+        for text in ["TOU20", "LFBO", "NEW", "43.6", "95 10", "43 61 N 1 0 E", "N43 N1"] {
+            #expect(CoordinatesText.parse(text) == nil, "\(text)")
+        }
+    }
+
+    /// The names of the flight information regions.
+    @Test func firNames() {
+        #expect(CountryBorders.firName("GANDER FLIGHT INFORMATION REGION") == "Gander FIR")
+        #expect(CountryBorders.firName("MIAMI FIR / UIR") == "Miami FIR")
+        #expect(CountryBorders.firName("WASHINGTON") == "Washington FIR")
+        #expect(CountryBorders.firName("OAKLAND OCEANIC FIR") == "Oakland Oceanic FIR")
+    }
+
+    /// The names of the AIRAC data, in title case.
+    @Test func titleCase() {
+        #expect("NICE HOPITAL L'ARCHET 2".titleCased == "Nice Hopital L'Archet 2")
+        #expect("SAINT-ETIENNE BOUTHEON".titleCased == "Saint-Etienne Boutheon")
+        #expect("AIRMAN'S FIELD".titleCased == "Airman's Field")
+    }
+
     /// Paris to Tokyo through China (AIRAC data on this computer only): the
     /// airways of China are expanded, on the archive in effect at the EOBT
     /// merged with the EUROCONTROL data.

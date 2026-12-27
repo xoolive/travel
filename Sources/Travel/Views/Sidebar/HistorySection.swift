@@ -59,7 +59,7 @@ struct HistorySection: View {
                             .textFieldStyle(.plain)
                             .help("Examples: TLS 2006, TLS 2024–2026, TLS CDG (both ways), TLS → CDG, AIS Bordeaux")
                         if filtering {
-                            Text("\(years.reduce(0) { $0 + $1.entries.count })")
+                            Text("\(years.reduce(0) { $0 + $1.flown })")
                                 .font(.caption.monospacedDigit())
                                 .foregroundStyle(.secondary)
                             Button {
@@ -175,7 +175,7 @@ struct HistorySection: View {
                     .frame(width: 10)
                 Text(String(year.year)).fontWeight(.medium)
                 Spacer()
-                Text("\(year.entries.count)")
+                Text("\(year.flown)")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
                 if gaps > 0 {

@@ -206,8 +206,7 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
         if recording?.day != day {
             try? recording?.handle.close()
             recording = nil
-            let folder = FileManager.default.homeDirectoryForCurrentUser
-                .appendingPathComponent("Documents/data/travel/vdl2/\(day.prefix(4))")
+            let folder = History.folder.appendingPathComponent("vdl2/\(day.prefix(4))")
             try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let url = folder.appendingPathComponent("\(day)_airframes.jsonl")
             if !FileManager.default.fileExists(atPath: url.path) {

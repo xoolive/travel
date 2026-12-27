@@ -1,12 +1,14 @@
 import Foundation
+import ThrustFFI
 
 /// Radio navigation aids: VOR, DME, TACAN and their combinations.
 ///
-/// Read from X-Plane's `earth_nav.dat` (traffic's copy, as `earth_awy.dat`):
-/// frequency, elevation, range and station declination, of unknown date.
-/// Checked against the EUROCONTROL AIXM baselines in `~/Documents/data/airac/eurocontrol_aixm`:
-/// the latest one says what is there today, the older ones what was there
-/// (Orly: VOR POY in AIRAC 1910, only DME LOL in 2606).
+/// The navaids of thrust's resolver, from the providers of the settings
+/// merged (the official sources first, X-Plane completing their frequency,
+/// elevation, range and declination; a navaid known to X-Plane alone is
+/// kept, of unknown date). The older EUROCONTROL AIXM baselines in
+/// `~/Documents/data/airac/eurocontrol_aixm` say what was there (Orly: VOR
+/// POY in AIRAC 1910, only DME LOL in 2606).
 struct Navaid: Identifiable, Sendable, Equatable {
     enum Kind: String, Sendable {
         case vor = "VOR"
@@ -39,7 +41,7 @@ struct Navaid: Identifiable, Sendable, Equatable {
     var frequency: Double?
     /// Feet.
     var elevation: Double?
-    /// Nautical miles, as published in `earth_nav.dat` (130 en route, 40, 25).
+    /// Nautical miles, as X-Plane publishes it (130 en route, 40, 25).
     var range: Double?
     /// Degrees east: the true direction of the 0° radial.
     var declination: Double?
@@ -56,6 +58,17 @@ struct Navaid: Identifiable, Sendable, Equatable {
         let tenth = steps / 2
         let number = frequency < 112.3 ? 17 + tenth : 70 + tenth - 43
         return "\(number)\(steps % 2 == 0 ? "X" : "Y")"
+    }
+
+    /// How the station is tuned: a VOR (with a DME or not) by its
+    /// frequency, a DME or a TACAN alone (or one whose VOR was withdrawn) by
+    /// its channel ("82Y"), its paired VHF frequency meaning nothing on its
+    /// own; a station withdrawn altogether by the frequency it had. `unit`
+    /// adds "MHz" to a frequency.
+    func tuning(unit: Bool = false) -> String? {
+        let mhz = frequency.map { String(format: unit ? "%.2f MHz" : "%.2f", $0) }
+        guard !isWithdrawn, !hadVOR(at: nil) else { return mhz }
+        return channel ?? mhz
     }
 
     var isWithdrawn: Bool { if case .withdrawn = status { true } else { false } }
@@ -82,9 +95,6 @@ struct Navaid: Identifiable, Sendable, Equatable {
 }
 
 enum Navaids {
-    /// X-Plane's `earth_nav.dat` of the settings: `TRAVEL_EARTH_NAV`, else
-    /// traffic's copy next to this repository.
-    static var url: URL { ResolverSettings.current.url(.xplane) }
 
     /// The same station in two sources: within this distance, metres.
     static let samePlace = 2_000.0
@@ -97,9 +107,8 @@ enum Navaids {
         lock.lock()
         defer { lock.unlock() }
         if let loaded { return loaded }
-        let settings = ResolverSettings.current
-        var navaids = settings.isEnabled(.xplane) ? readEarthNav() : []
-        if settings.isEnabled(.eurocontrol) { checkAgainstAirac(&navaids) }
+        var navaids = fromResolver()
+        if ResolverSettings.current.isEnabled(.eurocontrol) { datePast(&navaids) }
         loaded = navaids
         return navaids
     }
@@ -127,64 +136,111 @@ enum Navaids {
         return candidates.min { Geo.distance($0.position, near) < Geo.distance($1.position, near) }
     }
 
-    // MARK: earth_nav.dat
+    // MARK: Resolver
 
-    /// Rows `TYPE LAT LON ELEV FREQ RANGE VARIATION IDENT NAME…`: 3 is a VOR
-    /// (alone, or the VOR of a VOR-DME or VORTAC), 12 the DME of a VOR-DME
-    /// or VORTAC, 13 a DME or TACAN alone.
-    private static func readEarthNav() -> [Navaid] {
-        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
-        var vors: [Navaid] = []
-        var dmes: [(row: Int, navaid: Navaid)] = []
-        for line in text.split(whereSeparator: \.isNewline) {
-            let f = line.split(separator: " ", omittingEmptySubsequences: true)
-            guard f.count >= 9, let type = Int(f[0]), type == 3 || type == 12 || type == 13,
-                  let lat = Double(f[1]), let lon = Double(f[2]) else { continue }
-            let name = f[8...].joined(separator: " ")
-            // The DMEs of instrument landing systems belong with them.
-            guard !name.hasSuffix("DME-ILS") else { continue }
-            let ident = String(f[7])
-            var navaid = Navaid(
-                id: "\(ident)@\(String(format: "%.3f,%.3f", lat, lon))",
-                ident: ident,
-                name: displayName(name),
-                kind: kind(name, type: type),
-                position: LatLon(latitude: lat, longitude: lon),
-                frequency: Double(f[4]).map { $0 / 100 },
-                elevation: Double(f[3]),
-                range: Double(f[5]),
-                declination: type == 3 ? Double(f[6]) : nil
-            )
-            navaid.sources = ["X-Plane earth_nav.dat"]
-            if type == 3 { vors.append(navaid) } else { dmes.append((type, navaid)) }
+    /// The types shown: VORs, DMEs and TACANs (no NDB, no ILS).
+    private static func kind(_ type: String?) -> Navaid.Kind? {
+        switch type {
+        case "VOR": .vor
+        case "VOR/DME": .vorDME
+        case "VORTAC": .vortac
+        case "TACAN": .tacan
+        case "DME": .dme
+        default: nil
         }
-        // A DME at the same place under the same identifier is the VOR's own.
-        var byIdent: [String: [Int]] = [:]
-        for (k, vor) in vors.enumerated() { byIdent[vor.ident, default: []].append(k) }
-        var result = vors
-        for (row, dme) in dmes {
-            let twin = byIdent[dme.ident]?.first { Geo.distance(vors[$0].position, dme.position) < samePlace }
-            if row == 12, twin != nil { continue }
-            if twin != nil { continue }
-            result.append(dme)
-        }
-        return result
     }
 
-    private static func kind(_ name: String, type: Int) -> Navaid.Kind {
-        if name.hasSuffix("VORTAC") { return .vortac }
-        if name.hasSuffix("TACAN") { return .tacan }
-        if type == 3 { return name.hasSuffix("DME") ? .vorDME : .vor }
-        return .dme
+    /// The settings' key of the ILS DMEs option.
+    static let ilsDMEKey = "map.ilsDMEs"
+
+    /// "EUROCONTROL AIRAC 2612", "SIA France 2026-11-26", "X-Plane AIRAC 1901".
+    private static func sourceText(_ label: String, cycles: [String: String]) -> String {
+        let title = ResolverSettings.Provider.of(label: label)?.title ?? label
+        guard let cycle = cycles[label] else { return title }
+        return cycle.count == 4 ? "\(title) AIRAC \(cycle)" : "\(title) \(cycle)"
+    }
+
+    /// The navaids of the latest data of the resolver: the VOR and the DME
+    /// of a station published apart (at the same place, under the same
+    /// code) are one VOR/DME (or VORTAC, with a TACAN).
+    private static func fromResolver() -> [Navaid] {
+        let withILSDMEs = UserDefaults.standard.bool(forKey: ilsDMEKey)
+        let resolver = RouteResolver.shared
+        guard let records = try? resolver.navaids(when: nil) else { return [] }
+        let cycles = Dictionary(RouteResolver.sources(when: nil).compactMap { s in s.airac.map { (s.label, $0) } }) { a, _ in a }
+        var result: [Navaid] = []
+        var byCode: [String: [Int]] = [:]
+        for record in records {
+            guard let kind = kind(record.type) else { continue }
+            // The DME of an ILS, published as a DME named after its glide
+            // slope ("02 GS"): an option of the settings.
+            if !withILSDMEs, let last = record.name?.split(separator: " ").last,
+               ["GS", "ILS", "DME-ILS", "ILS/DME"].contains(last) { continue }
+            let position = LatLon(latitude: record.latitude, longitude: record.longitude)
+            let official = record.source != "xplane"
+            let source = sourceText(record.source, cycles: cycles)
+            // The other half of a station already there.
+            if let k = byCode[record.code]?.first(where: { Geo.distance(result[$0].position, position) < samePlace }) {
+                var navaid = result[k]
+                let tacan = kind == .tacan || navaid.kind == .tacan || kind == .vortac || navaid.kind == .vortac
+                let vor = kind.hasVOR || navaid.kind.hasVOR
+                navaid.kind = vor ? (tacan ? .vortac : .vorDME) : (tacan ? .tacan : .dme)
+                if kind.hasVOR {
+                    // The VOR's frequency, name and declination.
+                    navaid.frequency = record.frequency ?? navaid.frequency
+                    navaid.declination = record.declination ?? navaid.declination
+                }
+                navaid.elevation = navaid.elevation ?? record.elevation
+                navaid.range = navaid.range ?? record.range
+                if !navaid.sources.contains(source) { navaid.sources.append(source) }
+                result[k] = navaid
+                continue
+            }
+            var navaid = Navaid(
+                id: "\(record.code)@\(String(format: "%.3f,%.3f", record.latitude, record.longitude))",
+                ident: record.code,
+                name: displayName(record.name ?? record.code),
+                kind: kind,
+                position: position,
+                frequency: record.frequency,
+                elevation: record.elevation,
+                range: record.range,
+                declination: kind.hasVOR ? record.declination : nil
+            )
+            navaid.status = record.inService == false ? .withdrawn(lastSeen: "") : official ? .current : .unlisted
+            navaid.sources = [source]
+            byCode[record.code, default: []].append(result.count)
+            result.append(navaid)
+        }
+        // A station of X-Plane alone where the official data have another
+        // designator (Orly's POY, LOL since): one station, under X-Plane's
+        // designator (recordings name it so), the official one kept aside.
+        let official = Grid(result.map(\.position))
+        var replaced = Set<Int>()
+        for k in result.indices where result[k].status == .unlisted {
+            guard let o = official.near(result[k].position, within: samePlace)
+                .filter({ result[$0].status == .current && result[$0].ident != result[k].ident && !replaced.contains($0) })
+                .min(by: { Geo.distance(result[$0].position, result[k].position) < Geo.distance(result[$1].position, result[k].position) })
+            else { continue }
+            result[k].airacIdent = result[o].ident
+            result[k].status = .current
+            result[k].sources = result[o].sources + result[k].sources
+            replaced.insert(o)
+        }
+        return result.enumerated().filter { !replaced.contains($0.offset) }.map(\.element)
     }
 
     /// "KLOTEN ZURICH VOR-DME" → "Kloten Zurich".
     private static func displayName(_ name: String) -> String {
         var words = name.split(separator: " ").map(String.init)
-        if let last = words.last, ["VOR", "VOR-DME", "VORTAC", "DME", "TACAN", "DME-ILS", "NDB"].contains(last) {
+        if let last = words.last, ["VOR", "VOR-DME", "VOR/DME", "VORTAC", "DME", "TACAN", "DME-ILS", "NDB"].contains(last) {
             words.removeLast()
         }
-        return words.joined(separator: " ").capitalized
+        // Abbreviations kept in capitals.
+        let acronyms: Set<String> = ["GS", "ILS", "DME", "VOR", "TACAN", "NDB", "AFB", "NAS", "RAF", "VFR", "II", "III"]
+        return words.map { word in
+            acronyms.contains(word.uppercased()) || word.contains(where: \.isNumber) ? word.uppercased() : word.titleCased
+        }.joined(separator: " ")
     }
 
     // MARK: AIRAC
@@ -226,6 +282,32 @@ enum Navaids {
         return Airac.unzip(folder.appendingPathComponent("Navaid.BASELINE.zip"))
     }
 
+    /// The VORs of a past cycle, kept in the caches once read (a past
+    /// cycle does not change): a small file per cycle, in place of its
+    /// baseline unzipped and gone through (half a second).
+    static func pastVORs(_ folder: URL) -> [AiracNavaid] {
+        let baseline = ["Navaid.BASELINE", "Navaid.BASELINE.zip"].map(folder.appendingPathComponent)
+            .first { FileManager.default.fileExists(atPath: $0.path) }
+        let modified = baseline.flatMap { try? FileManager.default.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
+        let stamp = Int(modified?.timeIntervalSince1970 ?? 0)
+        let cache = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("travel/airac-vors/\(folder.lastPathComponent)-\(stamp).tsv")
+        if let text = try? String(contentsOf: cache, encoding: .utf8) {
+            return text.split(separator: "\n").compactMap { line in
+                let f = line.split(separator: "\t", omittingEmptySubsequences: false)
+                guard f.count == 5, let lat = Double(f[3]), let lon = Double(f[4]) else { return nil }
+                return AiracNavaid(type: String(f[0]), designator: String(f[1]), name: String(f[2]),
+                                   position: LatLon(latitude: lat, longitude: lon))
+            }
+        }
+        let vors = readAirac(folder).filter { hasVOR($0.type) }
+        let text = vors.map { "\($0.type)\t\($0.designator)\t\($0.name)\t\($0.position.latitude)\t\($0.position.longitude)" }
+            .joined(separator: "\n")
+        try? FileManager.default.createDirectory(at: cache.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? text.write(to: cache, atomically: true, encoding: .utf8)
+        return vors
+    }
+
     static func readAirac(_ folder: URL) -> [AiracNavaid] {
         guard let data = airacText(folder) else { return [] }
         let text = String(decoding: data, as: UTF8.self)
@@ -247,34 +329,39 @@ enum Navaids {
     }
 
     private static func hasVOR(_ type: String) -> Bool { type.hasPrefix("VOR") }
-    private static func isRadio(_ type: String) -> Bool { hasVOR(type) || type == "DME" || type == "TACAN" }
 
-    /// Status from the AIRAC data: the latest cycle says what is there now;
-    /// older cycles, newest first, date the VORs withdrawn since.
-    private static func checkAgainstAirac(_ navaids: inout [Navaid]) {
+    /// The VORs of the older EUROCONTROL cycles gone since, newest first:
+    /// what the official data say today is the navaids of the resolver
+    /// marked current.
+    /// The navaids of the past cycles, filled from several threads.
+    private final class Read: @unchecked Sendable {
+        private var values: [[AiracNavaid]]
+        private let lock = NSLock()
+        init(count: Int) { values = Array(repeating: [], count: count) }
+        func set(_ i: Int, _ value: [AiracNavaid]) { lock.lock(); values[i] = value; lock.unlock() }
+        var all: [[AiracNavaid]] { lock.lock(); defer { lock.unlock() }; return values }
+    }
+
+    private static func datePast(_ navaids: inout [Navaid]) {
         let folders = airacFolders
         guard let latest = folders.last else { return }
         let latestCycle = cycle(latest)
-        let now = readAirac(latest).filter { isRadio($0.type) }
+        let now = navaids.filter { $0.status == .current }.map { navaid in
+            AiracNavaid(type: navaid.kind.hasVOR ? "VOR" : "DME", designator: navaid.ident, name: navaid.name,
+                        position: navaid.position)
+        }
         let grid = Grid(now.map(\.position))
         func current(_ position: LatLon) -> [AiracNavaid] { grid.near(position, within: samePlace).map { now[$0] } }
 
-        for k in navaids.indices {
-            let here = current(navaids[k].position)
-            guard !here.isEmpty else { continue }
-            navaids[k].sources.append("AIRAC \(latestCycle)")
-            let vorNow = here.contains { hasVOR($0.type) }
-            navaids[k].status = !navaids[k].kind.hasVOR || vorNow ? .current : .vorWithdrawn(lastSeen: "")
-            if !here.contains(where: { $0.designator == navaids[k].ident }),
-               let nearest = here.min(by: { Geo.distance($0.position, navaids[k].position) < Geo.distance($1.position, navaids[k].position) }) {
-                navaids[k].airacIdent = nearest.designator
-            }
-        }
-
         var known = Grid(navaids.map(\.position))
-        for folder in folders.dropLast().reversed() {
+        // the past cycles read side by side (half a second each), then
+        // gone through newest first
+        let past = Array(folders.dropLast().reversed())
+        let read = Read(count: past.count)
+        DispatchQueue.concurrentPerform(iterations: past.count) { i in read.set(i, pastVORs(past[i])) }
+        for (folder, records) in zip(past, read.all) {
             let label = cycle(folder)
-            for old in readAirac(folder) where hasVOR(old.type) {
+            for old in records where hasVOR(old.type) {
                 let here = current(old.position)
                 // Still a VOR there.
                 guard !here.contains(where: { hasVOR($0.type) }) else { continue }
@@ -295,7 +382,7 @@ enum Navaids {
                 var navaid = Navaid(
                     id: "\(old.designator)@\(String(format: "%.3f,%.3f", old.position.latitude, old.position.longitude))",
                     ident: old.designator,
-                    name: old.name.capitalized,
+                    name: old.name.titleCased,
                     kind: remaining.map { $0.type == "TACAN" ? .vortac : .vorDME } ?? (old.type == "VOR" ? .vor : .vorDME),
                     position: old.position
                 )

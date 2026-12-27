@@ -2,7 +2,7 @@ import Foundation
 import ThrustFFI
 
 /// Where the AIRAC data are: the folders of the settings (by default one
-/// per provider under `~/Documents/data/airac`).
+/// per provider under the root folder of the settings).
 enum AiracData {
     static var eurocontrol: URL { ResolverSettings.current.url(.eurocontrol) }
     static var eaipchina: URL { ResolverSettings.current.url(.eaipchina) }
@@ -43,10 +43,20 @@ enum RouteResolver {
     private static func make(_ settings: ResolverSettings) -> Resolver {
         let resolver = Resolver()
         if let url = settings.readable(.eurocontrol) { resolver.eurocontrol(path: url.path) }
+        if let url = settings.readable(.ddr) { resolver.eurocontrolDdr(path: url.path) }
         if let url = settings.readable(.eaipchina) { resolver.eaipchina(path: url.path) }
         if let url = settings.readable(.aiploader) { resolver.aiploader(path: url.path) }
         if let url = settings.readable(.nasr) { resolver.nasr(path: url.path) }
+        if let url = settings.readable(.siaFrance) { resolver.siaFrance(path: url.path) }
+        if let url = settings.readable(.openAixm) { resolver.openAixm(path: url.path) }
+        if let url = settings.readable(.cifp) { resolver.cifp(path: url.path) }
+        if let url = settings.readable(.arcgis) { resolver.arcgis(path: url.path) }
+        if let url = settings.readable(.xplane) { resolver.xplane(path: url.path) }
         if let url = settings.readable(.nat) { resolver.nat(path: url.path) }
+        for (label, countries) in settings.excludedCountries {
+            resolver.excludeCountries(label: label, countries: countries.sorted())
+        }
+        resolver.closestCycle(closest: settings.closestCycle)
         return resolver
     }
 

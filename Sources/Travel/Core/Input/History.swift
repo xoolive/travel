@@ -5,16 +5,24 @@ import Foundation
 /// folder that no Flighty flight explains. Files Travel cannot read yet are
 /// listed with the reason, so that the gaps show.
 ///
-/// For now the folder layout is hardcoded: `<kind>/<year>/<yyyyMMdd>_…`
-/// (`rs1090`, `raw`, `decoded`, `b2b`, `vdl2`, `uplink1030`), and
-/// `flightradar24/`, `ais/` without years.
+/// The folder layout is fixed: `<kind>/<year>/<yyyyMMdd>_…` (`rs1090`,
+/// `raw`, `decoded`, `b2b`, `vdl2`, `uplink1030`), and `flightradar24/`,
+/// `ais/` without years. The root folder is a setting (Settings ▸ History);
+/// what Travel records goes there too (`vdl2`, `vor`, `gfs`, `osm`, `nat`…).
 enum History {
+    static let defaultFolder = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/travel")
+    static let folderKey = "history.folder"
+
     static var folder: URL {
-        if let path = ProcessInfo.processInfo.environment["TRAVEL_DATA_DIR"] {
+        if let path = UserDefaults.standard.string(forKey: folderKey), !path.isEmpty {
             return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/travel")
+        return defaultFolder
     }
+
+    /// "~/Documents/data/travel", for the texts.
+    static var displayFolder: String { (folder.path as NSString).abbreviatingWithTildeInPath }
+
 
     struct File: Sendable, Identifiable, Hashable {
         enum Kind: String, Sendable, CaseIterable {
@@ -96,6 +104,11 @@ enum History {
         var year: Int
         var entries: [Entry]
         var id: Int { year }
+        /// The trips flown: neither cancelled nor still to come.
+        var flown: Int {
+            let now = Date().timeIntervalSince1970
+            return entries.count { !$0.isCancelled && $0.date <= now }
+        }
     }
 
     /// Blocking: reads Flighty and walks the folder.
@@ -166,9 +179,8 @@ enum History {
             groups[key]?.callsigns.formUnion(orphan.callsigns)
             if !ais, groups[key]?.title.isEmpty == true, let number = orphan.number { groups[key]?.title = number }
         }
-        // A cancelled flight was not flown: shown only when files tell about
-        // it (a plan filed before), and marked so.
-        entries.removeAll { $0.flight?.isCancelled == true && $0.files.isEmpty }
+        // A cancelled flight was not flown: listed as Flighty lists it,
+        // struck through, and counted in the airports' cancellations.
         entries += groups.values
         for index in entries.indices {
             // Raw frames and pickles are a gap only without decoded ADS-B.

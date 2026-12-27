@@ -57,7 +57,7 @@ struct DatalinkPanel: View {
             Text(reception.caption)
                 .font(.caption)
                 .foregroundStyle(.secondary)
-            Text("Interrogations go to ~/Documents/data/travel/uplink1030/<year>/<day>_sdr.jsonl, and to the aircraft they address.")
+            Text("Interrogations go to \(History.displayFolder)/uplink1030/<year>/<day>_sdr.jsonl, and to the aircraft they address.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -172,7 +172,7 @@ struct DatalinkPanel: View {
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        Text("Messages go to ~/Documents/data/travel/vdl2/<year>/<day>_sdr.jsonl, and to the table's Datalink tab.")
+        Text("Messages go to \(History.displayFolder)/vdl2/<year>/<day>_sdr.jsonl, and to the table's Datalink tab.")
             .font(.caption)
             .foregroundStyle(.secondary)
             .fixedSize(horizontal: false, vertical: true)

@@ -309,6 +309,27 @@ final class AppState {
     var showsGoTo = false
 
     /// Zooms on the airport chosen in "Go to", and shows its runways and stands.
+    /// A fix looked up with ⌘G, on the map until clicked.
+    var searchedFix: TrackMark?
+
+    /// A navaid looked up with ⌘G: the navaids shown, its card open, the
+    /// map on it.
+    func goTo(_ navaid: Navaid) {
+        showsGoTo = false
+        if !showsNavaids { showsNavaids = true }
+        selectNavaid(navaid.id)
+        requestedFocus = MapFocus(id: UUID(), center: navaid.position, extent: 60_000, frame: true, closest: 15_000)
+    }
+
+    /// A fix looked up with ⌘G: on the map, until clicked, the map on it.
+    func goTo(fix name: String, at position: LatLon) {
+        showsGoTo = false
+        searchedFix = TrackMark(id: Self.searchedFixID, kind: .waypoint, position: position, label: name)
+        requestedFocus = MapFocus(id: UUID(), center: position, extent: 60_000, frame: true, closest: 15_000)
+    }
+
+    static let searchedFixID = "searched-fix"
+
     func goTo(_ airport: Airports.Entry) {
         showsGoTo = false
         requestLayout(airport.icao)
@@ -437,13 +458,25 @@ final class AppState {
         self.historyMapWorkers = historyMapWorkers
         historyMapSettings = historyMapDefaults.map(HistoryMapSettings.load(from:)) ?? HistoryMapSettings()
         historyAISNames = historyMapDefaults.map(History.AISNames.load(from:)) ?? History.AISNames()
-        // A chosen CSV table is read in the background; jet1090's meanwhile.
-        let database = AircraftDatabase(source: .jet1090)
+        // CSV tables are read in the background; the SQLite databases meanwhile.
+        let sources = startServices ? Self.savedDatabaseSources() : [.basestation]
+        databaseSources = sources
+        let database = AircraftDatabase(sources: sources.filter { !AircraftDatabase.isTable($0.url) })
         self.database = database
         liveDataset = Dataset(name: "Live", isLive: true, database: database)
         guard startServices else { return }
-        if let path = UserDefaults.standard.string(forKey: Self.databaseKey) {
-            useDatabase(.file(URL(fileURLWithPath: path)))
+        reloadDatabase()
+        // BaseStation not yet in Travel's cache: jet1090's copy, else downloaded.
+        if sources.contains(where: { $0.kind == .basestation }),
+           !FileManager.default.fileExists(atPath: AircraftDatabase.Source.basestation.url.path) {
+            let jet1090 = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Caches/jet1090/basestation.sqb")
+            let target = AircraftDatabase.Source.basestation.url
+            try? FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if (try? FileManager.default.copyItem(at: jet1090, to: target)) != nil {
+                reloadDatabase()
+            } else if let source = sources.first(where: { $0.kind == .basestation }) {
+                refreshDatabase(source)
+            }
         }
         if let data = UserDefaults.standard.data(forKey: Self.liveSourcesKey),
            let saved = try? JSONDecoder().decode([LiveSource].self, from: data) {
@@ -466,6 +499,7 @@ final class AppState {
         reloadOwnFlights()
         startUpcomingPlans()
         if mapLayers.navaids { loadNavaids() }
+        if mapLayers.airports { loadResolverAirports() }
         // The globe turns towards where the Mac is, unless data came first.
         // Debugging: the map opens on the radials asked for at launch.
         if let focus = DebugRadials.focus { requestedFocus = focus }
@@ -618,11 +652,82 @@ final class AppState {
     var mapLayers = MapLayers() {
         didSet {
             if mapLayers.navaids { loadNavaids() } else { selectedNavaid = nil }
+            if mapLayers.airports { loadResolverAirports() }
+        }
+    }
+
+    /// The airports of the resolver were added to the table: the map's
+    /// airports to look at again.
+    private(set) var airportTableVersion = 0
+    @ObservationIgnored private var resolverAirportsLoaded = false
+
+    /// Completes the airport table with the airports of the resolver's
+    /// providers (the airfields of the SIA, LFCX…), once.
+    func loadResolverAirports() {
+        guard !resolverAirportsLoaded else { return }
+        resolverAirportsLoaded = true
+        let activity = beginActivity("Reading airports (AIRAC)")
+        let heliports = showsHeliports
+        Task {
+            _ = await Task.detached(priority: .utility) { () -> Int in
+                let records = (try? RouteResolver.shared.airports(when: nil)) ?? []
+                return Airports.add(records.compactMap { record in
+                    // the heliports (Lausanne CHUV) unless left aside, with an H
+                    let heliport = record.kind == "heliport"
+                    guard heliports || !heliport else { return nil }
+                    // the location indicators of EUROCONTROL outside its area
+                    // missing from the table: cities (ZBBB BEIJING CITY), old
+                    // airfields at rounded positions (ZGCS)
+                    guard record.kind != "other" else { return nil }
+                    guard let icao = record.icao ?? (Airports.isCode(record.code) ? record.code : nil) else { return nil }
+                    return (icao, record.iata, record.name, record.latitude, record.longitude, heliport)
+                })
+            }.value
+            endActivity(activity)
+            airportTableVersion += 1
         }
     }
 
     /// The navaids of the map, when their layer is on.
     var shownNavaids: [Navaid] { mapLayers.navaids ? navaids : [] }
+
+    /// The closed airports on the map and in the history (Kai Tak,
+    /// Hellinikon, Montaudran): an option of the settings, kept.
+    var showsClosedAirports = UserDefaults.standard.bool(forKey: "map.closedAirports") {
+        didSet { UserDefaults.standard.set(showsClosedAirports, forKey: "map.closedAirports") }
+    }
+
+    /// The airports without airline traffic on the map, those without an
+    /// IATA code: an option of the settings, on by default, kept. Each
+    /// option of the airports on shows more of them.
+    var showsNonCommercialAirports = UserDefaults.standard.object(forKey: "map.nonCommercialAirports") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(showsNonCommercialAirports, forKey: "map.nonCommercialAirports") }
+    }
+
+    /// The heliports of the AIRAC data (Lausanne CHUV) with the airports,
+    /// an H for symbol: an option of the settings, on by default, kept; the
+    /// airports read again when it changes.
+    var showsHeliports = UserDefaults.standard.object(forKey: "map.heliports") as? Bool ?? true {
+        didSet {
+            guard showsHeliports != oldValue else { return }
+            UserDefaults.standard.set(showsHeliports, forKey: "map.heliports")
+            resolverAirportsLoaded = false
+            if mapLayers.airports { loadResolverAirports() }
+        }
+    }
+
+    /// The DMEs of the ILS ("02 GS") with the navaids: an option of the
+    /// settings, kept; the navaids read again when it changes.
+    var showsILSDMEs = UserDefaults.standard.bool(forKey: Navaids.ilsDMEKey) {
+        didSet {
+            guard showsILSDMEs != oldValue else { return }
+            UserDefaults.standard.set(showsILSDMEs, forKey: Navaids.ilsDMEKey)
+            Navaids.reset()
+            navaids = []
+            selectedNavaid = nil
+            if mapLayers.navaids { loadNavaids() }
+        }
+    }
 
     var showsNavaids: Bool {
         get { mapLayers.navaids }
@@ -1066,7 +1171,7 @@ final class AppState {
         Task {
             let all = await Task.detached(priority: .userInitiated) { Navaids.all() }.value
             navaids = all
-            endActivity(activity, error: all.isEmpty ? "No navaid in \(Navaids.url.path)" : nil)
+            endActivity(activity, error: all.isEmpty ? "No navaid in the AIRAC data of the settings" : nil)
         }
     }
 
@@ -1081,11 +1186,19 @@ final class AppState {
         guard settings != resolverSettings else { return }
         resolverSettings = settings
         ResolverSettings.apply(settings)
+        reloadResolverData()
+    }
+
+    /// The AIRAC data read again: the settings changed, or data were
+    /// downloaded.
+    func reloadResolverData() {
         RouteResolver.reload()
         Navaids.reset()
         navaids = []
         selectedNavaid = nil
         if mapLayers.navaids { loadNavaids() }
+        resolverAirportsLoaded = false
+        if mapLayers.airports { loadResolverAirports() }
     }
 
     // MARK: Wind layer
@@ -1127,13 +1240,26 @@ final class AppState {
                     let wanted = GFS.steps(forDayOf: min(t, now), latestRun: latest)
                     return (await GFS.fetch(wanted), GFS.saved())
                 }.value
-                endActivity(activity, error: steps.isEmpty ? "No GFS file for this day" : nil)
                 windSteps = steps
+                // Said once per download, not at every move of the clock.
+                endActivity(activity, error: GFS.nearest(t, in: steps) == nil ? Self.noWind(at: t) : nil)
                 if saved > 0 { windKey = nil }
                 refreshWind()
                 try? await Task.sleep(for: .seconds(1800))
             }
         }
+    }
+
+    /// Why there is no wind at a time.
+    private static func noWind(at t: Double) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_GB")
+        formatter.timeZone = TimeZone(identifier: "UTC")
+        formatter.dateFormat = "d MMM yyyy HH:mm"
+        let when = formatter.string(from: Date(timeIntervalSince1970: t))
+        // NOAA's archive on AWS starts on 26 February 2021.
+        return t < 1_614_297_600 ? "No GFS winds before 26 Feb 2021 (\(when) UTC)"
+            : "No GFS winds within 1.5 h of \(when) UTC"
     }
 
     private func refreshWind() {
@@ -2265,18 +2391,70 @@ final class AppState {
 
     // MARK: Aircraft database
 
-    /// Switches to another database and looks all aircraft up again.
-    func useDatabase(_ source: AircraftDatabase.Source) {
-        switch source {
-        case .jet1090: UserDefaults.standard.removeObject(forKey: Self.databaseKey)
-        case let .file(url): UserDefaults.standard.set(url.path, forKey: Self.databaseKey)
+    /// The sources of registrations and types, in order.
+    private(set) var databaseSources: [AircraftDatabase.Source] = []
+    /// The sources being refreshed.
+    private(set) var refreshingDatabases: Set<UUID> = []
+
+    /// The saved sources; a single file chosen before kept ahead of
+    /// BaseStation.
+    private static func savedDatabaseSources() -> [AircraftDatabase.Source] {
+        if let data = UserDefaults.standard.data(forKey: databaseSourcesKey),
+           let sources = try? JSONDecoder().decode([AircraftDatabase.Source].self, from: data) {
+            return sources
         }
+        if let path = UserDefaults.standard.string(forKey: databaseKey) {
+            return [.file(URL(fileURLWithPath: path)), .basestation]
+        }
+        return [.basestation]
+    }
+
+    private static let databaseSourcesKey = "aircraftDatabases"
+
+    /// New sources: saved, read, and all aircraft looked up again.
+    func setDatabaseSources(_ sources: [AircraftDatabase.Source]) {
+        guard sources != databaseSources else { return }
+        databaseSources = sources
+        if let data = try? JSONEncoder().encode(sources) {
+            UserDefaults.standard.set(data, forKey: Self.databaseSourcesKey)
+        }
+        UserDefaults.standard.removeObject(forKey: Self.databaseKey)
+        reloadDatabase()
+    }
+
+    /// Downloads BaseStation again, or runs the command of a file; then reads.
+    func refreshDatabase(_ source: AircraftDatabase.Source) {
+        guard source.refreshable, refreshingDatabases.insert(source.id).inserted else { return }
+        let activity = beginActivity("Refreshing \(source.label)")
         Task {
-            var table: [String: AircraftDatabase.Record]?
-            if case let .file(url) = source, AircraftDatabase.isTable(url) {
-                table = await Task.detached(priority: .userInitiated) { AircraftDatabase.readTable(url) }.value
-            }
-            let database = AircraftDatabase(source: source, table: table)
+            let error: String? = await Task.detached(priority: .utility) {
+                do {
+                    if source.kind == .basestation { try AircraftDatabase.downloadBasestation() } else { try AircraftDatabase.runRefresh(source) }
+                    return nil
+                } catch {
+                    return "\(source.label) not refreshed: \(error.localizedDescription)"
+                }
+            }.value
+            refreshingDatabases.remove(source.id)
+            endActivity(activity, error: error)
+            reloadDatabase()
+        }
+    }
+
+    /// Reads the sources (CSV tables in the background) and looks all
+    /// aircraft up again.
+    private func reloadDatabase() {
+        let sources = databaseSources
+        Task {
+            let tables = await Task.detached(priority: .userInitiated) { () -> [UUID: [String: AircraftDatabase.Record]] in
+                var tables: [UUID: [String: AircraftDatabase.Record]] = [:]
+                for source in sources where AircraftDatabase.isTable(source.url) {
+                    tables[source.id] = AircraftTable.readTable(source.url)
+                }
+                return tables
+            }.value
+            guard sources == databaseSources else { return }
+            let database = AircraftDatabase(sources: sources, tables: tables)
             self.database = database
             liveDataset.use(database)
             if let dataset, dataset !== liveDataset { dataset.use(database) }

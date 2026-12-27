@@ -24,7 +24,7 @@ enum GFS {
         if let path = ProcessInfo.processInfo.environment["TRAVEL_GFS_DIR"] {
             return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
         }
-        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Documents/data/travel/gfs")
+        return History.folder.appendingPathComponent("gfs")
     }
 
     /// One file of a run: its time (seconds since 1970) and forecast hour.
@@ -97,8 +97,10 @@ enum GFS {
             guard latestRun.map({ run <= $0 }) ?? true else { continue }
             steps += [Step(run: run, hour: 0), Step(run: run, hour: 3)]
         }
+        // Until the next run is out (some 4 hours after its time): the
+        // forecasts of the latest one, 6 to 12 hours ahead.
         if let latestRun, latestRun >= day, latestRun < day + 86400 {
-            steps.append(Step(run: latestRun, hour: 6))
+            steps += [6, 9, 12].map { Step(run: latestRun, hour: $0) }
         }
         return steps
     }

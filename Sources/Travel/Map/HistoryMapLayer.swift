@@ -335,8 +335,9 @@ final class HistoryMapRenderer: MKOverlayRenderer {
     }
 }
 
-/// An airport of the history map: a dot, larger the more it was flown
-/// from or to, as Flighty draws them.
+/// An airport of the history map: the airport symbol along its longest
+/// runway (crossed out once closed, as Kai Tak), the busiest kept when they
+/// crowd.
 final class HistoryAirportAnnotation: NSObject, MKAnnotation {
     let airport: HistoryMap.Airport
     let coordinate: CLLocationCoordinate2D
@@ -421,14 +422,18 @@ extension GlobeView.Coordinator {
     }
 
     func historyAirportView(_ annotation: HistoryAirportAnnotation, on map: MKMapView) -> MKAnnotationView {
-        let view = MKAnnotationView(annotation: annotation, reuseIdentifier: nil)
+        let view = HoverAnnotationView(annotation: annotation, reuseIdentifier: nil)
         let count = annotation.airport.count
-        let diameter = min(10, 3 + 1.4 * log2(Double(max(1, count))))
-        view.image = Self.historyAirportImage(diameter: CGFloat(diameter.rounded()))
-        let iata = Airports.entry(code: annotation.airport.code)?.iata
-        let name = Airports.entry(code: annotation.airport.code)?.name
-        view.toolTip = [iata ?? annotation.airport.code, name, "\(count) flight\(count == 1 ? "" : "s")"]
-            .compactMap { $0 }.joined(separator: " · ")
+        let entry = Airports.entry(code: annotation.airport.code)
+        let runway = Runways.longest(at: annotation.airport.code)?.bearing
+        view.image = AirportSymbol.image(angle: (runway ?? AirportSymbol.defaultBearing) - map.camera.heading,
+                                         closed: entry?.closed ?? false, heliport: entry?.heliport ?? false)
+        // The card of the airports of the map.
+        view.onHover = { [weak self, weak map] hovered in
+            guard let self, let map else { return }
+            self.showHoverCard(hovered ? entry.map { AirportHoverContent(airport: $0, runway: runway) } : nil,
+                               at: annotation.coordinate, on: map)
+        }
         // The busiest stay when crowded.
         view.displayPriority = MKFeatureDisplayPriority(rawValue: Float(min(999, 600 + count * 10)))
         view.collisionMode = .circle
@@ -474,24 +479,5 @@ extension GlobeView.Coordinator {
             .min { $0.1 < $1.1 }?.0.code
         guard let code = closest else { return }
         onSelectHistoryAirport(code)
-    }
-
-    private static var historyAirportImages: [CGFloat: NSImage] = [:]
-
-    /// A white dot in a dark ring.
-    static func historyAirportImage(diameter: CGFloat) -> NSImage {
-        if let image = historyAirportImages[diameter] { return image }
-        let side = diameter + 3
-        let image = rasterized(NSImage(size: NSSize(width: side, height: side), flipped: false) { rect in
-            let ring = NSRect(x: rect.midX - diameter / 2 - 1, y: rect.midY - diameter / 2 - 1,
-                              width: diameter + 2, height: diameter + 2)
-            NSColor(white: 0, alpha: 0.6).setFill()
-            NSBezierPath(ovalIn: ring).fill()
-            NSColor(white: 1, alpha: 0.95).setFill()
-            NSBezierPath(ovalIn: ring.insetBy(dx: 1, dy: 1)).fill()
-            return true
-        })
-        historyAirportImages[diameter] = image
-        return image
     }
 }

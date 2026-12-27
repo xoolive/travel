@@ -30,8 +30,8 @@ struct NavaidCard: View {
                 Text(navaid.ident)
                     .font(.title3.weight(.semibold).monospaced())
                     .strikethrough(navaid.isWithdrawn)
-                if let frequency = navaid.frequency {
-                    Text(String(format: "%.2f MHz", frequency))
+                if let tuning = navaid.tuning(unit: true) {
+                    Text(tuning)
                         .font(.title3.monospacedDigit())
                         .foregroundStyle(.secondary)
                 }
@@ -72,9 +72,6 @@ struct NavaidCard: View {
             }
             Divider()
             VStack(alignment: .leading, spacing: 3) {
-                if let channel = navaid.channel {
-                    DetailRow("DME channel", channel + (navaid.hadVOR(at: nil) ? "" : " (paired VHF)"))
-                }
                 // Declination, then range, on one line: the values' space
                 // shared in two columns.
                 HStack(alignment: .firstTextBaseline, spacing: 8) {

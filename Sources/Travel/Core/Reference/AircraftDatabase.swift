@@ -2,8 +2,8 @@ import Foundation
 import SQLite3
 import zlib
 
-/// Registration and type of aircraft by ICAO 24-bit address, from the
-/// database jet1090 downloads or from a file chosen by the user.
+/// Registration and type of aircraft by ICAO 24-bit address, from several
+/// sources in order: the first that knows a field wins.
 @MainActor
 final class AircraftDatabase {
     struct Record: Sendable {
@@ -11,29 +11,130 @@ final class AircraftDatabase {
         var typecode: String?
     }
 
-    enum Source: Equatable {
-        /// The BaseStation database cached by jet1090.
-        case jet1090
-        /// A `.csv` or `.csv.gz` table with `icao24`, `registration` and
-        /// `typecode` columns, or a BaseStation `.sqb` database.
-        case file(URL)
+    /// One source: the BaseStation database of jetvision.de that Travel
+    /// keeps in its cache, or a file of the user's, which a command may
+    /// refresh (`atmlab aircraft dump`).
+    struct Source: Codable, Hashable, Identifiable, Sendable {
+        enum Kind: String, Codable, Sendable { case basestation, file }
+
+        var id = UUID()
+        var kind: Kind
+        /// The file, for a `.file` source.
+        var path: String?
+        /// A shell command run in the file's folder to refresh it.
+        var refresh: String?
+
+        static let basestation = Source(kind: .basestation)
+        static func file(_ url: URL) -> Source { Source(kind: .file, path: url.path) }
+
+        /// Where jetvision.de publishes it.
+        static let basestationURL = URL(string: "https://jetvision.de/resources/sqb_databases/basestation.zip")!
 
         var url: URL {
-            switch self {
-            case .jet1090:
-                FileManager.default.homeDirectoryForCurrentUser
-                    .appendingPathComponent("Library/Caches/jet1090/basestation.sqb")
-            case let .file(url): url
+            switch kind {
+            case .basestation:
+                FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("Travel/basestation.sqb")
+            case .file: URL(fileURLWithPath: ((path ?? "") as NSString).expandingTildeInPath)
             }
         }
 
         var label: String {
-            switch self {
-            case .jet1090: "jet1090 database"
-            case let .file(url): url.lastPathComponent
+            switch kind {
+            case .basestation: "BaseStation (jetvision.de)"
+            case .file: url.lastPathComponent
             }
         }
+
+        /// Whether Travel can refresh it.
+        var refreshable: Bool { kind == .basestation || !(refresh ?? "").trimmingCharacters(in: .whitespaces).isEmpty }
     }
+
+    /// The sources in order, each opened.
+    let parts: [AircraftTable]
+
+    /// CSV tables must be read first with `AircraftTable.readTable`, off the
+    /// main thread, and passed in by source.
+    init(sources: [Source], tables: [UUID: [String: Record]] = [:]) {
+        parts = sources.map { AircraftTable(source: $0, table: tables[$0.id]) }
+    }
+
+    func part(_ source: Source) -> AircraftTable? { parts.first { $0.source.id == source.id } }
+
+    func lookup(_ icao24: String) -> Record? {
+        var record = Record()
+        for part in parts {
+            guard let found = part.lookup(icao24) else { continue }
+            record.registration = record.registration ?? found.registration
+            record.typecode = record.typecode ?? found.typecode
+            if record.registration != nil, record.typecode != nil { break }
+        }
+        return record
+    }
+
+    /// The ICAO address of a registration such as F-HEPK, if a source knows it.
+    func address(ofRegistration registration: String) -> String? {
+        for part in parts { if let found = part.address(ofRegistration: registration) { return found } }
+        return nil
+    }
+
+    nonisolated static func isTable(_ url: URL) -> Bool {
+        let name = url.lastPathComponent.lowercased()
+        return name.hasSuffix(".csv") || name.hasSuffix(".csv.gz")
+    }
+
+    /// Downloads jetvision.de's database into Travel's cache. Blocking.
+    nonisolated static func downloadBasestation() throws {
+        let target = Source.basestation.url
+        let folder = target.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let data = try Data(contentsOf: Source.basestationURL)
+        let zip = folder.appendingPathComponent("basestation.zip")
+        try data.write(to: zip)
+        try run("/usr/bin/ditto", ["-x", "-k", zip.path, folder.path], in: folder)
+        try? FileManager.default.removeItem(at: zip)
+        guard FileManager.default.fileExists(atPath: target.path) else {
+            throw RefreshError("basestation.zip holds no basestation.sqb")
+        }
+    }
+
+    /// Runs the source's command in its file's folder. Blocking.
+    nonisolated static func runRefresh(_ source: Source) throws {
+        guard let command = source.refresh, !command.isEmpty else { return }
+        try run("/bin/zsh", ["-lc", command], in: source.url.deletingLastPathComponent())
+    }
+
+    struct RefreshError: LocalizedError {
+        var message: String
+        init(_ message: String) { self.message = message }
+        var errorDescription: String? { message }
+    }
+
+    nonisolated private static func run(_ tool: String, _ arguments: [String], in folder: URL) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: tool)
+        process.arguments = arguments
+        process.currentDirectoryURL = folder
+        let errors = Pipe()
+        process.standardError = errors
+        process.standardOutput = FileHandle.nullDevice
+        try process.run()
+        let output = errors.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else {
+            let text = String(decoding: output, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)
+            throw RefreshError(text.split(separator: "\n").last.map(String.init) ?? "\(tool) failed (\(process.terminationStatus))")
+        }
+    }
+}
+
+/// One source of the aircraft database: a BaseStation `.sqb` database or a
+/// `.csv` or `.csv.gz` table with `icao24`, `registration` and `typecode`
+/// columns.
+@MainActor
+final class AircraftTable {
+    typealias Record = AircraftDatabase.Record
+    typealias Source = AircraftDatabase.Source
 
     let source: Source
     /// Empty when the database is usable.
@@ -84,11 +185,6 @@ final class AircraftDatabase {
         sqlite3_finalize(byRegistration)
         sqlite3_finalize(statement)
         sqlite3_close(connection)
-    }
-
-    static func isTable(_ url: URL) -> Bool {
-        let name = url.lastPathComponent.lowercased()
-        return name.hasSuffix(".csv") || name.hasSuffix(".csv.gz")
     }
 
     func lookup(_ icao24: String) -> Record? {

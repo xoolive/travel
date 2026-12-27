@@ -97,11 +97,12 @@ func chooseFiles(for state: AppState) {
     if panel.runModal() == .OK { state.add(panel.urls) }
 }
 
+/// Adds a file to the sources of the aircraft database, first.
 @MainActor
 func chooseDatabase(for state: AppState) {
     let panel = NSOpenPanel()
     panel.allowsMultipleSelection = false
     panel.canChooseDirectories = false
     panel.message = "Choose an aircraft database: CSV (icao24, registration, typecode), .csv.gz, or BaseStation .sqb"
-    if panel.runModal() == .OK, let url = panel.url { state.useDatabase(.file(url)) }
+    if panel.runModal() == .OK, let url = panel.url { state.setDatabaseSources([.file(url)] + state.databaseSources) }
 }

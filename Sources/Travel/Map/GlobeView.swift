@@ -71,6 +71,13 @@ struct GlobeView: NSViewRepresentable {
     var selectedNavaid: String?
     /// The airports of the reference table, shown with the navaids.
     var showsAirports = false
+    /// With the closed airports (an option of the settings).
+    var showsClosedAirports = false
+    /// With the airports without an IATA code, without airline traffic (an
+    /// option of the settings, on by default).
+    var showsNonCommercialAirports = true
+    /// Changes when airports are added to the table.
+    var airportTableVersion = 0
     /// Where the Mac is: a blue dot, as in Maps.
     var myLocation: LatLon?
     /// Radials decoded by voracious, from their station.
@@ -82,6 +89,8 @@ struct GlobeView: NSViewRepresentable {
     var onSelect: (String) -> Void
     var onHoverRadar: ([String]) -> Void = { _ in }
     var onSelectRadar: (String) -> Void = { _ in }
+    /// A mark clicked (the fix looked up, to take it away).
+    var onSelectMark: (String) -> Void = { _ in }
     var onSelectNavaid: (String) -> Void = { _ in }
     /// An airport of the history map clicked (its dot, or the map's own
     /// airport): ICAO code, else the code the trips give.
@@ -122,6 +131,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.onHoverRadar = onHoverRadar
         coordinator.onSelectRadar = onSelectRadar
         coordinator.onSelectNavaid = onSelectNavaid
+        coordinator.onSelectMark = onSelectMark
         coordinator.onSelectHistoryAirport = onSelectHistoryAirport
         coordinator.planLegs = planLegs
         coordinator.onHoverPlanLeg = onHoverPlanLeg
@@ -133,9 +143,16 @@ struct GlobeView: NSViewRepresentable {
             coordinator.navaids = navaids
             coordinator.selectedNavaid = selectedNavaid
             coordinator.syncNavaids(on: map)
+            // the airports at a navaid's point move off it, or back
+            coordinator.syncAirports(on: map)
         }
-        if coordinator.showsAirports != showsAirports {
+        if coordinator.showsAirports != showsAirports || coordinator.showsClosedAirports != showsClosedAirports
+            || coordinator.showsNonCommercialAirports != showsNonCommercialAirports
+            || coordinator.airportTableVersion != airportTableVersion {
             coordinator.showsAirports = showsAirports
+            coordinator.showsClosedAirports = showsClosedAirports
+            coordinator.showsNonCommercialAirports = showsNonCommercialAirports
+            coordinator.airportTableVersion = airportTableVersion
             coordinator.syncAirports(on: map)
         }
         if coordinator.style != style {
@@ -269,11 +286,15 @@ struct GlobeView: NSViewRepresentable {
         var shownSelectedNavaid: String?
         var navaidHoverCard: NSView?
         var showsAirports = false
+        var showsClosedAirports = false
+        var showsNonCommercialAirports = true
+        var airportTableVersion = 0
         var airportAnnotations: [String: AirportAnnotation] = [:]
         var airportHeading = 0.0
         var shownVorFans: [VorFan] = []
         var vorFanOverlays: [MKOverlay] = []
         var onSelectNavaid: (String) -> Void = { _ in }
+        var onSelectMark: (String) -> Void = { _ in }
         var onSelectHistoryAirport: (String) -> Void = { _ in }
         var planLegs: [PlanLeg] = []
         var onHoverPlanLeg: (PlanLeg?) -> Void = { _ in }
@@ -589,6 +610,7 @@ struct GlobeView: NSViewRepresentable {
             }
             if let mark = view.annotation as? MarkAnnotation {
                 mapView.deselectAnnotation(mark, animated: false)
+                onSelectMark(mark.mark.id)
                 return
             }
             if let radar = view.annotation as? RadarAnnotation {

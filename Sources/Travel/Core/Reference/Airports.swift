@@ -92,7 +92,7 @@ enum Airports {
                                _ latitude: Double, _ longitude: Double, _ altitude: Double) -> Entry {
         Entry(icao: icao, iata: iata, name: name, country: country,
               position: LatLon(latitude: latitude, longitude: longitude), altitude: altitude,
-              folded: fold(name + " " + country))
+              closed: true, folded: fold(name + " " + country))
     }
 
     private static let closedByICAO: [String: Entry] = Dictionary(moves.map { ($0.old.icao, $0.old) }) { first, _ in first }
@@ -125,7 +125,12 @@ enum Airports {
         var position: LatLon
         /// Elevation, feet.
         var altitude: Double?
-        var id: String { icao }
+        /// Closed: its codes are the ones it had (LFIO for Montaudran), some
+        /// taken since by another airport (EDDM for Riem).
+        var closed = false
+        /// A heliport (Lausanne CHUV), as the AIXM data say: an H for symbol.
+        var heliport = false
+        var id: String { closed ? "closed \(icao)" : icao }
         /// The name and country, lowercased and without accents, for matching.
         fileprivate var folded: String
     }
@@ -158,6 +163,103 @@ enum Airports {
     /// Every airport of the table, as the map shows them.
     static var all: [Entry] { entries }
 
+    /// Airports of the resolver's providers missing from the table (LFCX),
+    /// added once they are read.
+    static var added: [Entry] {
+        addedLock.lock()
+        defer { addedLock.unlock() }
+        return addedEntries
+    }
+
+    private static let addedLock = NSLock()
+    nonisolated(unsafe) private static var addedEntries: [Entry] = []
+    nonisolated(unsafe) private static var addedByICAO: [String: Entry] = [:]
+
+    /// Adds the airports of these ICAO codes missing from the table; returns
+    /// how many were.
+    static func add(_ airports: [(icao: String, iata: String?, name: String?, latitude: Double, longitude: Double, heliport: Bool)]) -> Int {
+        var new: [Entry] = []
+        var seen = Set<String>()
+        for airport in airports {
+            let icao = airport.icao.uppercased()
+            guard Self.isCode(icao), byICAO[icao] == nil, seen.insert(icao).inserted else { continue }
+            let name = airport.name.map(\.titleCased) ?? icao
+            new.append(Entry(icao: icao, iata: airport.iata.flatMap { $0.isEmpty ? nil : $0.uppercased() },
+                             name: name, country: country(icao: icao),
+                             position: LatLon(latitude: airport.latitude, longitude: airport.longitude),
+                             altitude: nil, heliport: airport.heliport, folded: fold(name)))
+        }
+        addedLock.lock()
+        addedEntries = new
+        addedByICAO = Dictionary(new.map { ($0.icao, $0) }) { first, _ in first }
+        addedLock.unlock()
+        return new.count
+    }
+
+    /// An ICAO code (LFBO), or the identifier given by the AIP to an
+    /// aerodrome without one, the heliports mostly (LF0153): two letters of
+    /// the country, then letters or digits.
+    static func isCode(_ code: String) -> Bool {
+        (4...7).contains(code.count) && code.prefix(2).allSatisfy { $0.isASCII && $0.isLetter }
+            && code.allSatisfy { $0.isASCII && ($0.isLetter || $0.isNumber) }
+    }
+
+    /// The country of an ICAO code, from the airports of the table sharing
+    /// its first two letters (LF: France), or its first letter (K: United
+    /// States) when they all agree.
+    static func country(icao: String) -> String {
+        let two = String(icao.prefix(2)), one = String(icao.prefix(1))
+        return countryByPrefix[two] ?? countryByPrefix[one] ?? ""
+    }
+
+    private static let countryByPrefix: [String: String] = {
+        var counts: [String: [String: Int]] = [:]
+        for entry in all where !entry.country.isEmpty {
+            counts[String(entry.icao.prefix(2)), default: [:]][entry.country, default: 0] += 1
+            counts[String(entry.icao.prefix(1)), default: [:]][entry.country, default: 0] += 1
+        }
+        var result: [String: String] = [:]
+        for (prefix, countries) in counts {
+            let total = countries.values.reduce(0, +)
+            guard let (country, count) = countries.max(by: { $0.value < $1.value }) else { continue }
+            // Two letters: the majority (EG mostly the United Kingdom);
+            // one letter: only when nearly all agree (K, Y, Z…).
+            if prefix.count == 2 ? count * 2 > total : count * 10 >= total * 9 { result[prefix] = country }
+        }
+        return result
+    }()
+
+    private static func addedEntry(_ code: String) -> Entry? {
+        addedLock.lock()
+        defer { addedLock.unlock() }
+        return addedByICAO[code]
+    }
+
+    /// The closed airports with their former codes (`closed-airports.json`,
+    /// from OurAirports by `scripts/make-closed-airports.py`).
+    static let closedAirports: [Entry] = {
+        struct Closed: Decodable {
+            let icao: String
+            let iata: String?
+            let name: String
+            let lat: Double
+            let lon: Double
+            let alt: Double?
+            let country: String
+        }
+        guard let url = Bundle.main.url(forResource: "closed-airports", withExtension: "json"),
+              let data = try? Data(contentsOf: url),
+              let closed = try? JSONDecoder().decode([Closed].self, from: data)
+        else { return [] }
+        let english = Locale(identifier: "en_GB")
+        return closed.map { airport in
+            let country = english.localizedString(forRegionCode: airport.country) ?? airport.country
+            return Entry(icao: airport.icao, iata: airport.iata, name: airport.name, country: country,
+                         position: LatLon(latitude: airport.lat, longitude: airport.lon), altitude: airport.alt,
+                         closed: true, folded: fold(airport.name + " " + country))
+        }
+    }()
+
     private static let entries: [Entry] = {
         guard let url = Bundle.main.url(forResource: "airports", withExtension: "json"),
               let data = try? Data(contentsOf: url),
@@ -182,7 +284,7 @@ enum Airports {
     /// Closed airports (VHHX) by their own ICAO code only: HKG is the new one.
     static func entry(code: String) -> Entry? {
         let code = code.uppercased()
-        return byICAO[code] ?? closedByICAO[code] ?? byIATA[code]
+        return byICAO[code] ?? closedByICAO[code] ?? byIATA[code] ?? addedEntry(code)
     }
 
     /// The closest airport to a position, if any is that close (metres).
@@ -213,7 +315,8 @@ enum Airports {
         let code = text.uppercased()
         let words = text.split(separator: " ").map(String.init)
         var scored: [(Int, Entry)] = []
-        for entry in entries {
+        // the table, and the airports of the AIRAC data added to it
+        for entry in entries + added {
             var score: Int?
             if entry.icao == code { score = 0 }
             else if entry.iata == code { score = 1 }

@@ -280,7 +280,7 @@ struct LiveSourceEditor: View {
                         Text("Everything").tag(LiveSource.Recording.everything)
                     }
                 }
-                Text("Messages from Airframes.io's websocket, decoded by datalink's library. The radius keeps only aircraft around the one followed (yours, else the selected one, else this Mac); empty keeps the whole world. Recordings go to ~/Documents/data/travel/vdl2/<year>/<day>_airframes.jsonl. The token is kept in your login keychain; leave it empty to keep the saved one.")
+                Text("Messages from Airframes.io's websocket, decoded by datalink's library. The radius keeps only aircraft around the one followed (yours, else the selected one, else this Mac); empty keeps the whole world. Recordings go to \(History.displayFolder)/vdl2/<year>/<day>_airframes.jsonl. The token is kept in your login keychain; leave it empty to keep the saved one.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -290,7 +290,7 @@ struct LiveSourceEditor: View {
                     TextField("Email", text: $email, prompt: Text(hasAccount ? "Account already known" : "Flightradar24 account"))
                     SecureField("Password", text: $password, prompt: Text(hasAccount ? "Account already known" : "Optional"))
                 }
-                Text("Flightradar24's live feed, asked every 10 s for your flights in progress (Flighty) and the selected aircraft, in a box around where each should be. Its positions only fill what is not heard here, with its delay taken off. Your flights' tracks are written to ~/Documents/data/travel/flightradar24/, where the History finds them. The account comes from fr24's fr24.conf, else from what is typed here (kept in your login keychain); without one, fewer fields.")
+                Text("Flightradar24's live feed, asked every 10 s for your flights in progress (Flighty) and the selected aircraft, in a box around where each should be. Its positions only fill what is not heard here, with its delay taken off. Your flights' tracks are written to \(History.displayFolder)/flightradar24/, where the History finds them. The account comes from fr24's fr24.conf, else from what is typed here (kept in your login keychain); without one, fewer fields.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

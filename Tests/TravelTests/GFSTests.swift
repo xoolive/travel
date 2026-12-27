@@ -37,8 +37,8 @@ struct GFSTests {
         let day = try #require(ISO8601DateFormatter().date(from: "2026-12-26T00:00:00Z")).timeIntervalSince1970
         // At 17:00, the 12z run is the latest out.
         let steps = GFS.steps(forDayOf: day + 17 * 3600, latestRun: day + 12 * 3600)
-        #expect(steps.count == 7)
-        #expect(steps.map(\.valid).max() == day + 18 * 3600)
+        #expect(steps.count == 9)
+        #expect(steps.map(\.valid).max() == day + 24 * 3600)
         // A day gone by: its eight times.
         #expect(GFS.steps(forDayOf: day - 3600, latestRun: day + 12 * 3600).count == 8)
     }

@@ -2,190 +2,238 @@ import AppKit
 import SwiftUI
 import ThrustFFI
 
-/// Travel ▸ Settings… (⌘,): the aircraft database, and the navigation data
-/// the resolver reads.
+/// Travel ▸ Settings… (⌘,): the aircraft database, the navigation data the
+/// resolver reads, the folder of the history, the map.
 struct SettingsView: View {
     @Bindable var state: AppState
 
     var body: some View {
         TabView {
             AircraftDatabaseSettings(state: state)
-                .tabItem { Label("Aircraft Database", systemImage: "airplane") }
+                .tabItem { Label("Aircraft", systemImage: "airplane") }
             ResolverSettingsView(state: state)
                 .tabItem { Label("Resolver", systemImage: "map") }
+            HistorySettings(state: state)
+                .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
+            MapSettings(state: state)
+                .tabItem { Label("Map", systemImage: "globe") }
         }
         .frame(width: 620)
         .preferredColorScheme(.dark)
     }
 }
 
-// MARK: Aircraft database
+// MARK: History
 
-/// Where registrations and types come from: jet1090's database or a file.
-struct AircraftDatabaseSettings: View {
-    @Bindable var state: AppState
-
-    private var isJet1090: Bool { state.database.source == .jet1090 }
-
-    var body: some View {
-        Form {
-            Section {
-                Picker("Source", selection: Binding(
-                    get: { isJet1090 },
-                    set: { jet1090 in
-                        if jet1090 { state.useDatabase(.jet1090) } else { chooseDatabase(for: state) }
-                    }
-                )) {
-                    Text("jet1090 database").tag(true)
-                    Text("A file…").tag(false)
-                }
-                .pickerStyle(.radioGroup)
-                PathRow(url: state.database.source.url, exists: state.database.problem.isEmpty)
-                HStack {
-                    Spacer()
-                    Button("Choose File…") { chooseDatabase(for: state) }
-                }
-            } footer: {
-                Text("A CSV table (icao24, registration, typecode), .csv.gz, or a BaseStation .sqb database. jet1090 downloads its own into ~/Library/Caches/jet1090.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Section("Status") {
-                if !state.database.problem.isEmpty {
-                    Label(state.database.problem, systemImage: "exclamationmark.triangle")
-                        .foregroundStyle(.orange)
-                } else {
-                    LabeledContent("Aircraft", value: state.database.count.map { $0.formatted() } ?? "—")
-                    if let modified = state.database.modified {
-                        LabeledContent("Updated", value: modified.formatted(date: .abbreviated, time: .shortened))
-                    }
-                }
-            }
-        }
-        .formStyle(.grouped)
-        .padding(.vertical, 8)
-    }
-}
-
-// MARK: Resolver
-
-/// The providers of navigation data: where each is, whether it is read, and
-/// the cycle in effect today.
-struct ResolverSettingsView: View {
-    @Bindable var state: AppState
-    @State private var sources: [String: Source] = [:]
-
-    private var settings: ResolverSettings { state.resolverSettings }
-
-    private func update(_ change: (inout ResolverSettings) -> Void) {
-        var settings = settings
-        change(&settings)
-        state.applyResolverSettings(settings)
-    }
+/// Where the past trips are read from, and where Travel records.
+struct HistorySettings: View {
+    let state: AppState
+    /// The folder set here, empty for the default (redraws the view).
+    @State private var path = UserDefaults.standard.string(forKey: History.folderKey) ?? ""
 
     var body: some View {
+        let folder = History.folder
         Form {
             Section {
-                PathRow(url: URL(fileURLWithPath: (settings.base as NSString).expandingTildeInPath),
-                        exists: FileManager.default.fileExists(atPath: (settings.base as NSString).expandingTildeInPath))
                 HStack {
+                    PathRow(url: folder, exists: FileManager.default.fileExists(atPath: folder.path))
                     Spacer()
-                    Button("Default") { update { $0.base = ResolverSettings.defaultBase.path } }
-                        .disabled(settings.base == ResolverSettings.defaultBase.path)
+                    Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+                        .disabled(!FileManager.default.fileExists(atPath: folder.path))
                     Button("Choose Folder…") {
-                        if let url = choose(folder: true, message: "Choose the folder of the AIRAC data, with one folder per provider") {
-                            update { $0.base = url.path }
+                        if let url = choose(folder: true, message: "Choose the root folder of the trips' data") {
+                            set(url.path)
                         }
                     }
                 }
             } header: {
-                Text("AIRAC data")
-            } footer: {
-                Text("Each provider below is a folder in it, unless chosen elsewhere.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("Data root folder")
             }
+        }
+        .formStyle(.grouped)
+    }
+
+    /// The folder kept (the default one: nothing kept), the history read
+    /// again.
+    private func set(_ newPath: String) {
+        let newPath = newPath == History.defaultFolder.path ? "" : newPath
+        if newPath.isEmpty {
+            UserDefaults.standard.removeObject(forKey: History.folderKey)
+        } else {
+            UserDefaults.standard.set(newPath, forKey: History.folderKey)
+        }
+        path = newPath
+        state.scanHistory()
+    }
+}
+
+// MARK: Map
+
+/// What the map shows beyond the layers of its menu.
+struct MapSettings: View {
+    @Bindable var state: AppState
+
+    var body: some View {
+        Form {
             Section {
-                ForEach(ResolverSettings.Provider.allCases) { provider in
-                    ProviderRow(provider: provider, settings: settings,
-                                source: provider.family.flatMap { sources[$0] },
-                                update: update)
-                }
+                Toggle("Non-commercial airports", isOn: $state.showsNonCommercialAirports)
+                    .help("The airports without an IATA code, without airline traffic")
+                Toggle("Closed airports", isOn: $state.showsClosedAirports)
+                Toggle("Heliports", isOn: $state.showsHeliports)
+                Toggle("Glide slope DMEs", isOn: $state.showsILSDMEs)
             } header: {
-                Text("Providers")
-            } footer: {
-                Text("Routes are resolved on the cycle in effect at the date of each flight; the most recent official source wins, X-Plane only completes what it lacks. Changes apply at once.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                Text("Airports")
             }
         }
         .formStyle(.grouped)
         .padding(.vertical, 8)
-        .task(id: settings) {
-            let now = Date().timeIntervalSince1970
-            let found = await Task.detached(priority: .utility) { RouteResolver.sources(when: now) }.value
-            sources = Dictionary(found.map { ($0.family, $0) }) { first, _ in first }
-        }
     }
 }
 
-/// One provider: on or off, its path, the cycle in effect today.
-private struct ProviderRow: View {
-    let provider: ResolverSettings.Provider
-    let settings: ResolverSettings
-    let source: Source?
-    let update: ((inout ResolverSettings) -> Void) -> Void
+// MARK: Aircraft database
 
-    private var url: URL { settings.url(provider) }
-    private var exists: Bool { FileManager.default.fileExists(atPath: url.path) }
+/// Where registrations and types come from: a list of sources in order, the
+/// first knowing a field winning; each with its count, its date, and a
+/// refresh when Travel can (BaseStation, or a file with a command).
+struct AircraftDatabaseSettings: View {
+    @Bindable var state: AppState
+
+    private var sources: [AircraftDatabase.Source] { state.databaseSources }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .firstTextBaseline) {
-                Toggle(provider.title, isOn: Binding(
-                    get: { settings.isEnabled(provider) },
-                    set: { on in update { if on { $0.disabled.remove(provider) } else { $0.disabled.insert(provider) } } }
-                ))
-                Spacer()
-                Text(status)
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(source == nil && settings.isEnabled(provider) && provider.family != nil ? Color.orange : Color.secondary)
-            }
-            Text(provider.detail)
-                .font(.caption)
-                .foregroundStyle(.secondary)
-            HStack {
-                PathRow(url: url, exists: exists)
-                Spacer()
-                if settings.paths[provider] != nil {
-                    Button("Default") { update { $0.paths[provider] = nil } }
-                        .controlSize(.small)
+        Form {
+            Section {
+                ForEach(Array(sources.enumerated()), id: \.element.id) { index, source in
+                    DatabaseSourceRow(state: state, source: source, index: index, count: sources.count,
+                                      change: change)
                 }
-                Button("Choose…") {
-                    if let chosen = choose(folder: !provider.isFile, message: "Choose the data of \(provider.title)") {
-                        update { $0.paths[provider] = chosen.path }
+                HStack {
+                    Menu {
+                        Button("File…") { chooseDatabase(for: state) }
+                        Button("BaseStation (jetvision.de)") { change { $0.append(.basestation) } }
+                            .disabled(sources.contains { $0.kind == .basestation })
+                    } label: {
+                        Image(systemName: "plus")
                     }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .fixedSize()
+                    .help("Add a source: a file (CSV, .csv.gz, BaseStation .sqb), or the BaseStation database of jetvision.de")
+                    Spacer()
                 }
-                .controlSize(.small)
+            } header: {
+                Text("Aircraft database")
             }
         }
-        .opacity(settings.isEnabled(provider) ? 1 : 0.5)
-        .padding(.vertical, 2)
+        .formStyle(.grouped)
+        .padding(.vertical, 8)
     }
 
-    /// "AIRAC 2612", "2026-11-26 (closest)", "missing", "off".
-    private var status: String {
-        guard settings.isEnabled(provider) else { return "off" }
-        guard exists else { return "missing" }
-        guard provider.family != nil else { return "" }
-        guard let source else { return "no data" }
-        let cycle = source.airac.map { $0.count == 4 ? "AIRAC \($0)" : $0 } ?? source.label
-        return source.exact ? cycle : "\(cycle) (closest)"
+    private func change(_ edit: (inout [AircraftDatabase.Source]) -> Void) {
+        var changed = sources
+        edit(&changed)
+        state.setDatabaseSources(changed)
+    }
+}
+
+/// One source of the aircraft database: its name and path, its count and
+/// date, its buttons (refresh, order, remove), and for a file the command
+/// that refreshes it.
+private struct DatabaseSourceRow: View {
+    @Bindable var state: AppState
+    let source: AircraftDatabase.Source
+    let index: Int
+    let count: Int
+    let change: ((inout [AircraftDatabase.Source]) -> Void) -> Void
+    @State private var command = ""
+
+    private var part: AircraftTable? { state.database.part(source) }
+    private var problem: String? { part.flatMap { $0.problem.isEmpty ? nil : $0.problem } }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(source.label).fontWeight(.medium)
+                Spacer()
+                order
+            }
+            HStack(alignment: .firstTextBaseline) {
+                Text((source.url.path as NSString).abbreviatingWithTildeInPath)
+                    .font(.caption.monospaced())
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .foregroundStyle(problem == nil ? Color.secondary : Color.red)
+                    .help(problem ?? source.url.path)
+                Spacer()
+                Text(summary)
+                    .font(.caption.monospacedDigit())
+                    .foregroundStyle(.secondary)
+            }
+            HStack(alignment: .center, spacing: 6) {
+                if source.kind == .file {
+                    TextField("", text: $command, prompt: Text("refresh command, run in the file's folder"))
+                        .textFieldStyle(.plain)
+                        .font(.caption.monospaced())
+                        .onSubmit(save)
+                    Spacer()
+                } else {
+                    Spacer()
+                    Text("download from jetvision.de")
+                        .font(.caption.monospaced())
+                        .foregroundStyle(.secondary)
+                }
+                refresh
+            }
+        }
+        .padding(.vertical, 2)
+        .onAppear { command = source.refresh ?? "" }
+        .onDisappear(perform: save)
+    }
+
+    /// "499,186 aircraft · 12 Nov 2026"
+    private var summary: String {
+        guard problem == nil, let count = part?.count else { return problem == nil ? "" : "unreadable" }
+        return (["\(count.formatted()) aircraft"] + [part?.modified?.formatted(date: .abbreviated, time: .omitted)].compactMap { $0 })
+            .joined(separator: " · ")
+    }
+
+    @ViewBuilder private var refresh: some View {
+        if state.refreshingDatabases.contains(source.id) {
+            ProgressView().controlSize(.small).frame(width: 20)
+        } else {
+            Button { state.refreshDatabase(source) } label: { Image(systemName: "arrow.clockwise") }
+                .buttonStyle(.borderless)
+                .disabled(!source.refreshable)
+                .help(source.kind == .basestation ? "Download again from jetvision.de"
+                      : source.refreshable ? "Run: \(source.refresh ?? "")" : "No refresh command")
+        }
+    }
+
+    private var order: some View {
+        HStack(spacing: 2) {
+            Button { change { $0.swapAt(index, index - 1) } } label: { Image(systemName: "chevron.up") }
+                .disabled(index == 0)
+                .help("Read before")
+            Button { change { $0.swapAt(index, index + 1) } } label: { Image(systemName: "chevron.down") }
+                .disabled(index == count - 1)
+                .help("Read after")
+            Button { change { $0.removeAll { $0.id == source.id } } } label: { Image(systemName: "minus.circle") }
+                .help("Remove")
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func save() {
+        let value = command.trimmingCharacters(in: .whitespaces)
+        guard source.kind == .file, (source.refresh ?? "") != value else { return }
+        change { sources in
+            if let i = sources.firstIndex(where: { $0.id == source.id }) { sources[i].refresh = value.isEmpty ? nil : value }
+        }
     }
 }
 
 /// A path, shortened with `~`, in red when nothing is there.
-private struct PathRow: View {
+struct PathRow: View {
     let url: URL
     let exists: Bool
 
@@ -201,7 +249,7 @@ private struct PathRow: View {
 }
 
 @MainActor
-private func choose(folder: Bool, message: String) -> URL? {
+func choose(folder: Bool, message: String) -> URL? {
     let panel = NSOpenPanel()
     panel.allowsMultipleSelection = false
     panel.canChooseDirectories = folder

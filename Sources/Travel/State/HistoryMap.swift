@@ -155,7 +155,10 @@ extension AppState {
 
     private func replaceHistoryMapTrips(with entries: [History.Entry]) {
         cancelHistoryMapWork()
-        let trips = entries.filter { !$0.isCancelled }
+        // Flown: neither cancelled nor still to come (no great circle, no
+        // count); the cancelled ones only in the airports' cancellations.
+        let now = Date().timeIntervalSince1970
+        let trips = entries.filter { !$0.isCancelled && $0.date <= now }
         historyMapEntries = trips
         historyMapCancelled = entries.filter(\.isCancelled)
         historyMapEvents = [:]

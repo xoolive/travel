@@ -12,11 +12,16 @@ final class AirportAnnotation: NSObject, MKAnnotation {
     let label: Bool
     let coordinate: CLLocationCoordinate2D
 
-    init(_ airport: MapAirport, label: Bool) {
+    /// Its symbol drawn off its point, a dotted line to it: a navaid is
+    /// there (Algiers and its VOR/DME).
+    let displaced: Bool
+
+    init(_ airport: MapAirport, label: Bool, displaced: Bool = false) {
         self.airport = airport.entry
         runway = airport.runway
         tier = airport.tier
         self.label = label
+        self.displaced = displaced
         coordinate = CLLocationCoordinate2D(latitude: airport.entry.position.latitude, longitude: airport.entry.position.longitude)
     }
 }
@@ -70,7 +75,7 @@ struct MapAirport: Sendable {
         /// others under them; all under aircraft and radars.
         var displayPriority: Float {
             switch self {
-            case .large: 560
+            case .large: 650
             case .major: 550
             case .served: 300
             case .minor: 240
@@ -78,10 +83,33 @@ struct MapAirport: Sendable {
         }
     }
 
-    /// Every airport of the table, read once.
-    static let all: [MapAirport] = Airports.all.map { entry in
+    /// Every airport of the table, read once, and those of the resolver
+    /// added since.
+    static var all: [MapAirport] {
+        let added = Airports.added
+        lock.lock()
+        defer { lock.unlock() }
+        if addedCount != added.count {
+            addedCount = added.count
+            extra = added.map(make)
+        }
+        return table + extra
+    }
+
+    private static func make(_ entry: Airports.Entry) -> MapAirport {
         let longest = Runways.longest(at: entry.icao)
         return MapAirport(entry: entry, runway: longest?.bearing, tier: Tier(runway: longest?.length, served: entry.iata != nil))
+    }
+
+    private static let table: [MapAirport] = Airports.all.map(make)
+    private static let lock = NSLock()
+    nonisolated(unsafe) private static var extra: [MapAirport] = []
+    nonisolated(unsafe) private static var addedCount = 0
+
+    /// The closed airports (an option of the settings): the ones airlines
+    /// served as such, the others as airfields; no runway known.
+    static let closed: [MapAirport] = Airports.closedAirports.map { entry in
+        MapAirport(entry: entry, runway: nil, tier: entry.iata != nil ? .served : .minor)
     }
 }
 
@@ -116,19 +144,59 @@ enum AirportSymbol {
     /// The symbol, its runway drawn at `angle` degrees clockwise from the
     /// top of the screen.
     static func image(for airport: Airports.Entry, angle: Double, label: Bool) -> NSImage {
-        let text = label ? airport.icao : ""
+        image(angle: angle, text: label ? airport.icao : "", closed: airport.closed, heliport: airport.heliport)
+    }
+
+    /// How far up a displaced symbol is drawn, points.
+    static let displacement: CGFloat = 28
+
+    /// The dotted line of a displaced symbol, its colour on a dark
+    /// outline, `length` points long.
+    static func dottedLine(length: CGFloat, closed: Bool) -> NSImage {
+        let color = closed ? NSColor(white: 0.62, alpha: 1) : NavaidSymbol.color
+        return NSImage(size: NSSize(width: 6, height: length), flipped: false) { _ in
+            let line = NSBezierPath()
+            line.move(to: NSPoint(x: 3, y: 1.5))
+            line.line(to: NSPoint(x: 3, y: length))
+            line.setLineDash([2.5, 2], count: 2, phase: 0)
+            line.lineCapStyle = .round
+            NSColor.black.withAlphaComponent(0.6).setStroke()
+            line.lineWidth = 2.6
+            line.stroke()
+            color.setStroke()
+            line.lineWidth = 1.2
+            line.stroke()
+            return true
+        }
+    }
+
+    /// The symbol over the top of its dotted line (from the bottom of the
+    /// image to the circle).
+    static func displaced(_ symbol: NSImage, closed: Bool) -> NSImage {
+        let center = NavaidSymbol.center
+        let stub = dottedLine(length: center - 6.5, closed: closed)
+        return NSImage(size: symbol.size, flipped: false) { _ in
+            stub.draw(at: NSPoint(x: center - 3, y: 0), from: .zero, operation: .sourceOver, fraction: 1)
+            symbol.draw(at: .zero, from: .zero, operation: .sourceOver, fraction: 1)
+            return true
+        }
+    }
+
+    /// The symbol alone: a closed airport in grey, its runway crossed out;
+    /// a heliport with an H in place of the runway.
+    static func image(angle: Double, text: String = "", closed: Bool = false, heliport: Bool = false) -> NSImage {
         // A runway is the same both ways round.
-        let degrees = Int((angle.truncatingRemainder(dividingBy: 180) + 180).rounded()) % 180
-        let key = "\(degrees)|\(text)"
+        let degrees = heliport ? 0 : Int((angle.truncatingRemainder(dividingBy: 180) + 180).rounded()) % 180
+        let key = "\(degrees)|\(text)|\(closed)|\(heliport)"
         if let image = cache[key] { return image }
-        let image = GlobeView.Coordinator.rasterized(drawn(angle: Double(degrees), text: text))
+        let image = GlobeView.Coordinator.rasterized(drawn(angle: Double(degrees), text: text, closed: closed, heliport: heliport))
         cache[key] = image
         return image
     }
 
-    private static func drawn(angle: Double, text: String) -> NSImage {
+    private static func drawn(angle: Double, text: String, closed: Bool, heliport: Bool) -> NSImage {
         let center = NavaidSymbol.center
-        let color = NavaidSymbol.color
+        let color = closed ? NSColor(white: 0.62, alpha: 1) : NavaidSymbol.color
         let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .semibold)
         let label = NSAttributedString(string: text, attributes: [
             .font: font, .foregroundColor: color,
@@ -144,13 +212,33 @@ enum AirportSymbol {
             color.setStroke()
             circle.lineWidth = 1.4
             circle.stroke()
-            // A vertical bar of 2.6 × 16, turned clockwise by the angle.
-            let bar = NSBezierPath(rect: NSRect(x: -1.3, y: -8, width: 2.6, height: 16))
-            let turn = AffineTransform(rotationByDegrees: -angle)
-            bar.transform(using: turn)
-            bar.transform(using: AffineTransform(translationByX: c.x, byY: c.y))
             color.setFill()
-            bar.fill()
+            if heliport {
+                // An H, upright, inside the circle.
+                let h = NSBezierPath()
+                for x in [-3.2, 1.8] { h.appendRect(NSRect(x: c.x + x, y: c.y - 4, width: 1.4, height: 8)) }
+                h.appendRect(NSRect(x: c.x - 2, y: c.y - 0.7, width: 4, height: 1.4))
+                h.fill()
+            } else {
+                // A vertical bar of 2.6 × 16, turned clockwise by the angle.
+                let bar = NSBezierPath(rect: NSRect(x: -1.3, y: -8, width: 2.6, height: 16))
+                let turn = AffineTransform(rotationByDegrees: -angle)
+                bar.transform(using: turn)
+                bar.transform(using: AffineTransform(translationByX: c.x, byY: c.y))
+                bar.fill()
+            }
+            if closed {
+                // Crossed out, as the withdrawn navaids.
+                let slash = NSBezierPath()
+                slash.move(to: NSPoint(x: c.x - 5, y: c.y - 5))
+                slash.line(to: NSPoint(x: c.x + 5, y: c.y + 5))
+                NSColor.black.withAlphaComponent(0.8).setStroke()
+                slash.lineWidth = 3
+                slash.stroke()
+                color.setStroke()
+                slash.lineWidth = 1.4
+                slash.stroke()
+            }
             if !text.isEmpty {
                 label.draw(at: NSPoint(x: center * 2 + 3, y: (size.height - labelSize.height) / 2))
             }
@@ -170,17 +258,30 @@ extension GlobeView.Coordinator {
         if showsAirports && distance < MapAirport.Tier.large.shownBelow {
             let visible = map.visibleMapRect
             let view = visible.insetBy(dx: -visible.size.width / 4, dy: -visible.size.height / 4)
-            for airport in MapAirport.all {
+            for airport in MapAirport.all + (showsClosedAirports ? MapAirport.closed : []) {
                 guard distance < airport.tier.shownBelow else { continue }
+                // the airports without airline traffic (no IATA code) unless
+                // left aside; the closed ones have their own option
+                // (and the heliports, of their own option too)
+                guard showsNonCommercialAirports || airport.entry.iata != nil || airport.entry.closed
+                    || airport.entry.heliport else { continue }
                 let point = MKMapPoint(CLLocationCoordinate2D(latitude: airport.entry.position.latitude, longitude: airport.entry.position.longitude))
-                if view.contains(point) { wanted[airport.entry.icao] = airport }
+                if view.contains(point) { wanted[airport.entry.id] = airport }
             }
         }
         // The runways turn with the map.
         let turned = abs(heading - airportHeading) > 1
         func labelled(_ tier: MapAirport.Tier) -> Bool { distance < tier.labelledBelow }
+        // An airport whose reference point is a navaid's (Algiers and its
+        // VOR/DME): its symbol off the point, a dotted line to it; the
+        // navaid's where it is.
+        let navaidPoints = navaidAnnotations.values.map(\.navaid.position)
+        let displaced = Set(wanted.compactMap { id, airport in
+            navaidPoints.contains { Geo.distance($0, airport.entry.position) < 300 } ? id : nil
+        })
         let stale = airportAnnotations.filter { id, annotation in
             wanted[id] == nil || annotation.label != labelled(annotation.tier) || turned
+                || annotation.displaced != displaced.contains(id)
         }
         if !stale.isEmpty {
             map.removeAnnotations(Array(stale.values))
@@ -189,7 +290,7 @@ extension GlobeView.Coordinator {
         airportHeading = heading
         var added: [AirportAnnotation] = []
         for (id, airport) in wanted where airportAnnotations[id] == nil {
-            let annotation = AirportAnnotation(airport, label: labelled(airport.tier))
+            let annotation = AirportAnnotation(airport, label: labelled(airport.tier), displaced: displaced.contains(id))
             airportAnnotations[id] = annotation
             added.append(annotation)
         }
@@ -204,12 +305,29 @@ extension GlobeView.Coordinator {
                                at: hovered?.coordinate, on: map)
         }
         let angle = (annotation.runway ?? AirportSymbol.defaultBearing) - airportHeading
-        let image = AirportSymbol.image(for: annotation.airport, angle: angle, label: annotation.label)
+        let symbol = AirportSymbol.image(for: annotation.airport, angle: angle, label: annotation.label)
+        let image = annotation.displaced ? AirportSymbol.displaced(symbol, closed: annotation.airport.closed) : symbol
         view.image = image
-        view.centerOffset = CGPoint(x: image.size.width / 2 - NavaidSymbol.center, y: 0)
+        // the point of the airport where its symbol's centre is, or where
+        // the dotted line ends
+        view.centerOffset = CGPoint(x: image.size.width / 2 - NavaidSymbol.center,
+                                    y: annotation.displaced ? -AirportSymbol.displacement : 0)
         view.displayPriority = MKFeatureDisplayPriority(rawValue: annotation.tier.displayPriority)
         view.zPriority = .min
         view.collisionMode = .rectangle
+        if annotation.displaced {
+            // The rest of the line, down to the point, outside the view:
+            // the symbol alone collides with the others (not with the
+            // navaid under it), and the line goes with it.
+            let below = AirportSymbol.displacement - NavaidSymbol.center
+            let line = CALayer()
+            line.contents = AirportSymbol.dottedLine(length: below, closed: annotation.airport.closed)
+            line.frame = CGRect(x: NavaidSymbol.center - 3, y: view.isFlipped ? image.size.height : -below,
+                                width: 6, height: below)
+            view.wantsLayer = true
+            view.layer?.masksToBounds = false
+            view.layer?.addSublayer(line)
+        }
         return view
     }
 }
@@ -229,6 +347,23 @@ final class AirportView: MKAnnotationView {
 
     override func mouseEntered(with event: NSEvent) { onHover(annotation as? AirportAnnotation) }
     override func mouseExited(with event: NSEvent) { onHover(nil) }
+}
+
+/// An annotation view that reports the pointer entering and leaving it.
+final class HoverAnnotationView: MKAnnotationView {
+    var onHover: (Bool) -> Void = { _ in }
+    private var area: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        self.area = area
+    }
+
+    override func mouseEntered(with event: NSEvent) { onHover(true) }
+    override func mouseExited(with event: NSEvent) { onHover(false) }
 }
 
 /// The small card over a hovered airport, as traffic's `airport_card`: the
@@ -262,7 +397,7 @@ struct AirportHoverContent: View {
 
     /// "airport · France · 499 ft", without what is unknown.
     private var caption: String {
-        var parts = ["airport"]
+        var parts = [airport.closed ? "closed airport" : airport.heliport ? "heliport" : "airport"]
         if !airport.country.isEmpty { parts.append(airport.country) }
         if let altitude = airport.altitude { parts.append("\(altitude.formatted(.number.precision(.fractionLength(0)))) ft") }
         return parts.joined(separator: " · ")
