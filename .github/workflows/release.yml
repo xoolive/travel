@@ -1,0 +1,64 @@
+name: Release
+
+# A tag v* pushed: the app built for Apple silicon, zipped, attached to a
+# GitHub release of that tag (notes from the commits since the last one).
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag to release (v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    env:
+      TAG: ${{ inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          fetch-depth: 0
+
+      - name: Select the latest Xcode
+        uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin
+
+      - name: Cache Rust builds
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ffi
+
+      - name: Install DuckDB (trip trajectories cache)
+        run: brew install duckdb
+
+      - name: Build the Rust libraries
+        run: scripts/build-ffi.sh
+
+      - name: Test
+        run: swift test
+
+      - name: Package
+        run: VERSION="${TAG#v}" scripts/package.sh
+
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ZIP="build/Travel-${TAG#v}-arm64.zip"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$ZIP" --clobber
+          else
+            gh release create "$TAG" "$ZIP" --title "Travel ${TAG#v}" --generate-notes --verify-tag
+          fi
