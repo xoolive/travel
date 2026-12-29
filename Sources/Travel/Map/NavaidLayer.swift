@@ -181,14 +181,21 @@ extension GlobeView.Coordinator {
                 if view.contains(point) { wanted[navaid.id] = navaid }
             }
         }
-        let stale = navaidAnnotations.filter { id, annotation in
-            wanted[id] == nil || navaidLabels != labels || (id == selectedNavaid) != (annotation.navaid.id == shownSelectedNavaid)
-        }
+        let stale = navaidAnnotations.filter { id, _ in wanted[id] == nil || navaidLabels != labels }
         if !stale.isEmpty {
             map.removeAnnotations(Array(stale.values))
             for id in stale.keys { navaidAnnotations[id] = nil }
         }
         navaidLabels = labels
+        // The selection drawn again in the views themselves: an annotation
+        // removed and added again while MapKit handles its click was left
+        // invisible (until closed).
+        if shownSelectedNavaid != selectedNavaid {
+            for id in [shownSelectedNavaid, selectedNavaid].compactMap({ $0 }) {
+                guard let annotation = navaidAnnotations[id], let view = map.view(for: annotation) else { continue }
+                styleNavaidView(view, annotation.navaid)
+            }
+        }
         shownSelectedNavaid = selectedNavaid
         var added: [NavaidAnnotation] = []
         for (id, navaid) in wanted where navaidAnnotations[id] == nil {
@@ -205,16 +212,20 @@ extension GlobeView.Coordinator {
             guard let self, let map else { return }
             self.hoverNavaid(hovered, on: map)
         }
-        let navaid = annotation.navaid
+        styleNavaidView(view, annotation.navaid)
+        view.zPriority = .min
+        view.collisionMode = .rectangle
+        return view
+    }
+
+    /// The symbol of a navaid, selected or not, and its priority.
+    func styleNavaidView(_ view: MKAnnotationView, _ navaid: Navaid) {
         let image = NavaidSymbol.image(for: navaid, label: navaidLabels, selected: navaid.id == selectedNavaid)
         view.image = image
         view.centerOffset = CGPoint(x: image.size.width / 2 - NavaidSymbol.center, y: 0)
         // VORs before DMEs when crowded; under aircraft and radars.
         view.displayPriority = navaid.id == selectedNavaid ? .required
             : navaid.kind.hasVOR && !navaid.isWithdrawn ? MKFeatureDisplayPriority(rawValue: 600) : .defaultLow
-        view.zPriority = .min
-        view.collisionMode = .rectangle
-        return view
     }
 }
 

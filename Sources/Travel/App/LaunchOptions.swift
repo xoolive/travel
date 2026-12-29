@@ -74,6 +74,12 @@ extension ContentView {
             try? await Task.sleep(for: .seconds(1))
             state.look(at: LatLon(latitude: latitude, longitude: longitude), extent: km * 1000)
         }
+        // --navaid GAI: that station selected, its card open, the map on it.
+        if let i = options.firstIndex(of: "--navaid"), i + 1 < options.count {
+            let ident = options[i + 1].uppercased()
+            let found = await Task.detached { Navaids.all().first { $0.ident == ident } }.value
+            if let found { state.goTo(found) }
+        }
         if options.contains("--zoom") {
             while state.dataset == nil { try? await Task.sleep(for: .milliseconds(200)) }
             zoomRequest += 1
