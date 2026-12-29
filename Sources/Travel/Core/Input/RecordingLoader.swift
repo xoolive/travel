@@ -136,7 +136,7 @@ enum RecordingLoader {
     }
 
     /// Plain or zstd-compressed text.
-    private static func readFile(
+    static func readFile(
         _ url: URL,
         consume: (UnsafeRawBufferPointer) -> Void,
         report: (Double) -> Void

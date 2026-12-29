@@ -31,6 +31,57 @@ import Testing
         }
     }
 
+    /// TRAVEL_ALTERNATE="A:B": a load of each to warm up, then A B A B…
+    /// five times each; then the stages of each, once.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAVEL_ALTERNATE"] != nil))
+    func alternate() throws {
+        let urls = ProcessInfo.processInfo.environment["TRAVEL_ALTERNATE"]!.split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+        func load(_ url: URL) throws -> Double {
+            let start = Date()
+            _ = try RecordingLoader.load([url]) { _ in }
+            return Date().timeIntervalSince(start)
+        }
+        for url in urls { _ = try load(url) }
+        var times = Array(repeating: [Double](), count: urls.count)
+        for _ in 0..<5 {
+            for (n, url) in urls.enumerated() { times[n].append(try load(url)) }
+        }
+        for (n, url) in urls.enumerated() {
+            let sorted = times[n].sorted()
+            print("ALTERNATE \(url.lastPathComponent): median \(String(format: "%.2f", sorted[2])) s, range \(String(format: "%.2f", sorted[0]))–\(String(format: "%.2f", sorted[4])) s, runs \(times[n].map { String(format: "%.2f", $0) }.joined(separator: " "))")
+            print("ALTERNATE \(url.lastPathComponent): stages \(try Self.stages(url)), total median \(String(format: "%.2f", sorted[2])) s")
+        }
+    }
+
+    /// Reading (and decompressing, or DuckDB), building the messages (JSON
+    /// parsing, or from columns), on one core each.
+    static func stages(_ url: URL) throws -> String {
+        func seconds(_ since: Date) -> String { String(format: "%.2f s", Date().timeIntervalSince(since)) }
+        var start = Date()
+        if url.pathExtension == "parquet" {
+            var batches: [Parquet.Batch] = []
+            try Parquet.read(url, consume: { batches.append($0) }, report: { _ in })
+            let read = seconds(start)
+            start = Date()
+            let count = batches.map { $0.messages().count }.reduce(0, +)
+            return "read (DuckDB) \(read), messages \(seconds(start)) (1 core, \(count))"
+        }
+        var bytes: [UInt8] = []
+        try RecordingLoader.readFile(url, consume: { bytes.append(contentsOf: $0) }, report: { _ in })
+        let read = seconds(start)
+        start = Date()
+        var count = 0
+        bytes.withUnsafeBytes { all in
+            var lineStart = 0
+            for i in 0..<all.count where all[i] == 0x0A {
+                let line = Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: all.baseAddress! + lineStart), count: i - lineStart, deallocator: .none)
+                if (try? JSONSerialization.jsonObject(with: line)) is NSDictionary { count += 1 }
+                lineStart = i + 1
+            }
+        }
+        return "read (zstd) \(read), messages \(seconds(start)) (1 core, JSON parsing, \(count))"
+    }
+
     static func summary(_ series: [Series]) -> String {
         let aircraft = series.filter { $0.kind == .aircraft }
         let positions = aircraft.map(\.positions.count).reduce(0, +)
