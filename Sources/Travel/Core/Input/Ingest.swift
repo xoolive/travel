@@ -106,64 +106,90 @@ final class Builder {
     }
 
     private func aircraft(_ message: NSDictionary, id: String, t: Double) {
+        aircraft(JSONMessage(dictionary: message), id: id, t: t)
+    }
+
+    /// The rows of Parquet columns (`Parquet.Batch`), read as jet1090's
+    /// messages without building them.
+    func ingest(batch: Parquet.Batch) {
+        let time = Parquet.numberIndex["timestamp"]!
+        let icao24 = Parquet.textIndex["icao24"]!
+        var ids: [ArraySlice<UInt8>: String] = [:]
+        for row in 0..<batch.count {
+            let t = batch.number[time][row]
+            guard !t.isNaN, let range = batch.ranges[icao24][row] else { continue }
+            // Few aircraft, many rows: their addresses made once.
+            let bytes = batch.text[icao24][range]
+            let id = ids[bytes] ?? {
+                let id = String(decoding: bytes, as: UTF8.self)
+                ids[bytes] = id
+                return id
+            }()
+            aircraft(Parquet.Row(batch: batch, row: row), id: id, t: t)
+        }
+    }
+
+    private func aircraft<M: AircraftMessage>(_ message: M, id: String, t: Double) {
         let i = slot(id, .aircraft)
         series[i].activity.append(t)
 
-        let callsign = text(message, "callsign")
-            ?? (message["bds20"] as? NSDictionary).flatMap { text($0, "callsign") }
+        let callsign = message.text("callsign") ?? message.register("bds20")?.text("callsign")
         if let callsign, !callsign.contains("#") { series[i].name = callsign }
-        if let squawk = text(message, "squawk") { series[i].info.squawk = squawk }
+        if let squawk = message.text("squawk") { series[i].info.squawk = squawk }
         // Set by readers of other sources (Flightradar24), not by jet1090.
-        if let registration = text(message, "registration") { series[i].info.registration = registration }
-        if let typecode = text(message, "typecode") { series[i].info.typecode = typecode }
+        if let registration = message.text("registration") { series[i].info.registration = registration }
+        if let typecode = message.text("typecode") { series[i].info.typecode = typecode }
+        let df = message.df
         // DF18 sent by the target itself (ADS-B without transponder): a
         // ground vehicle. TIS-B and ADS-R are aircraft relayed by the ground
         // (OpenSky's downloads have them).
-        if message["df"] as? String == "18", (message["tisb"] as? String)?.hasPrefix("ADSB_ES_NT") ?? true {
+        if df == 18, message.text("tisb")?.hasPrefix("ADSB_ES_NT") ?? true {
             series[i].info.isVehicle = true
         }
         // The strongest reception of this message, among receivers.
-        if let metadata = message["metadata"] as? NSArray {
-            let levels = metadata.compactMap { (($0 as? NSDictionary)?["rssi"] as? NSNumber)?.doubleValue }
-            if let level = levels.max() { series[i].info.rssi = level }
-        }
+        if let level = message.rssi { series[i].info.rssi = level }
         // An all-call reply names the interrogator that asked for it.
-        if message["df"] as? String == "11",
-           let code = Self.interrogator(message["interrogator"]) ?? (message["frame"] as? String).flatMap(Self.allCallCode) {
+        if df == 11, let code = message.interrogator ?? message.text("frame").flatMap(Self.allCallCode) {
             series[i].replies.append(InterrogatorReply(t: t, code: code))
         }
 
         // Another source (Flightradar24): kept apart until the recording's
         // gaps are known (Series.fillGaps).
-        if message["travel_external"] != nil {
-            if let latitude = number(message, "latitude"), let longitude = number(message, "longitude") {
+        if message.isExternal {
+            if let latitude = message.number("latitude"), let longitude = message.number("longitude") {
                 series[i].external.append(Position(t: t, latitude: latitude, longitude: longitude, external: true))
             }
             for (key, channel) in Self.aircraftChannels {
-                if let value = number(message, key) {
+                if let value = message.number(key) {
                     series[i].externalChannels[channel.rawValue, default: []].append(Sample(t: t, v: value))
                 }
             }
             return
         }
 
-        if let latitude = number(message, "latitude"), let longitude = number(message, "longitude") {
-            let surface = message["bds"] as? String == "06"
+        let surface = message.isSurface
+        if let latitude = message.number("latitude"), let longitude = message.number("longitude") {
             series[i].positions.append(Position(t: t, latitude: latitude, longitude: longitude, surface: surface))
             // Surface position messages carry no altitude.
-            if message["bds"] as? String == "06" {
+            if surface {
                 series[i].channels[Channel.altitude.rawValue].append(Sample(t: t, v: 0))
             }
         }
 
-        collect(message, Self.aircraftChannels, into: i, t: t)
+        for (key, channel) in Self.aircraftChannels {
+            if let value = message.number(key) {
+                series[i].channels[channel.rawValue].append(Sample(t: t, v: value))
+            }
+        }
         // PROVISIONAL (see ~/bds50_60.md): this belongs in the decoder
         // (rs1090 Comm-B sanitising), not here. A reply the decoder could
         // read as several registers: keep the one reading that agrees with
         // what the aircraft broadcasts (ADS-B), none when that does not
         // settle it.
-        let registers = Self.commB.compactMap { key in (message[key] as? NSDictionary).map { (key, $0) } }
-        let altitude = number(message, "altitude")
+        guard message.hasRegisters else { return }
+        let registers = Self.commB.compactMap { key in message.register(key).map { (key, $0) } }
+        guard !registers.isEmpty else { return }
+        let altitude = message.number("altitude")
         var kept = registers.filter { key, register in
             key != "bds60" || Self.plausibleSpeeds(register, altitude: altitude)
         }
@@ -176,7 +202,11 @@ final class Builder {
             if kept.count > 1 { kept = [] }
         }
         for (_, register) in kept {
-            collect(register, Self.aircraftChannels, into: i, t: t)
+            for (key, channel) in Self.aircraftChannels {
+                if let value = register.number(key) {
+                    series[i].channels[channel.rawValue].append(Sample(t: t, v: value))
+                }
+            }
         }
     }
 
@@ -189,8 +219,8 @@ final class Builder {
     /// PROVISIONAL (see ~/bds50_60.md). Whether one reading of an ambiguous
     /// Comm-B reply agrees with the aircraft's own ADS-B ground speed and
     /// track.
-    static func agrees(_ key: String, _ register: NSDictionary, groundspeed: Double?, track: Double?, altitude: Double?) -> Bool {
-        func value(_ name: String) -> Double? { (register[name] as? NSNumber)?.doubleValue }
+    static func agrees<R: MessageFields>(_ key: String, _ register: R, groundspeed: Double?, track: Double?, altitude: Double?) -> Bool {
+        func value(_ name: String) -> Double? { register.number(name) }
         func angle(_ a: Double, _ b: Double) -> Double { abs((a - b + 540).truncatingRemainder(dividingBy: 360) - 180) }
         switch key {
         case "bds50":
@@ -213,9 +243,9 @@ final class Builder {
     /// (standard atmosphere, within 0.05) is another register taken for 6,0:
     /// seen during climbs and descents, where the registers' contents overlap
     /// most.
-    static func plausibleSpeeds(_ register: NSDictionary, altitude: Double?) -> Bool {
-        guard let ias = (register["IAS"] as? NSNumber)?.doubleValue,
-              let mach = (register["Mach"] as? NSNumber)?.doubleValue,
+    static func plausibleSpeeds<R: MessageFields>(_ register: R, altitude: Double?) -> Bool {
+        guard let ias = register.number("IAS"),
+              let mach = register.number("Mach"),
               let altitude, ias > 0 else { return true }
         let h = altitude * 0.3048
         let p = h < 11_000 ? 101_325 * pow(1 - 2.25577e-5 * h, 5.25588) : 22_632 * exp(-(h - 11_000) / 6341.6)
@@ -638,4 +668,54 @@ final class Builder {
             }
         }
     }
+}
+
+/// Values of a message (or of one of its Comm-B registers) by jet1090's keys.
+protocol MessageFields {
+    func number(_ key: String) -> Double?
+    /// Trimmed, nil when empty.
+    func text(_ key: String) -> String?
+}
+
+/// What `Builder` reads of an aircraft's message.
+protocol AircraftMessage: MessageFields {
+    associatedtype Register: MessageFields
+    /// Comm-B registers given apart (`bds20`, `bds40`…).
+    func register(_ key: String) -> Register?
+    /// Whether some register may be given apart.
+    var hasRegisters: Bool { get }
+    var df: Int? { get }
+    /// The strongest reception among receivers.
+    var rssi: Double? { get }
+    /// The interrogator jet1090 named (DF11).
+    var interrogator: String? { get }
+    /// From another source (Flightradar24).
+    var isExternal: Bool { get }
+    /// A surface position (BDS 0,6).
+    var isSurface: Bool { get }
+}
+
+/// A JSON line's object.
+struct JSONMessage: AircraftMessage {
+    let dictionary: NSDictionary
+
+    func number(_ key: String) -> Double? { (dictionary[key] as? NSNumber)?.doubleValue }
+
+    func text(_ key: String) -> String? {
+        guard let value = (dictionary[key] as? String)?.trimmingCharacters(in: .whitespaces), !value.isEmpty else { return nil }
+        return value
+    }
+
+    func register(_ key: String) -> JSONMessage? { (dictionary[key] as? NSDictionary).map(JSONMessage.init) }
+    var hasRegisters: Bool { true }
+    var df: Int? { (dictionary["df"] as? String).flatMap { Int($0) } }
+
+    var rssi: Double? {
+        guard let metadata = dictionary["metadata"] as? NSArray else { return nil }
+        return metadata.compactMap { (($0 as? NSDictionary)?["rssi"] as? NSNumber)?.doubleValue }.max()
+    }
+
+    var interrogator: String? { Builder.interrogator(dictionary["interrogator"]) }
+    var isExternal: Bool { dictionary["travel_external"] != nil }
+    var isSurface: Bool { dictionary["bds"] as? String == "06" }
 }

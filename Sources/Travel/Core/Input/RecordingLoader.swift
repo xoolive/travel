@@ -80,9 +80,7 @@ enum RecordingLoader {
             }
             if Parquet.isSupported(url) {
                 try Parquet.read(url, consume: { batch in
-                    pipeline.submit { builder in
-                        for message in batch.messages() { builder.ingest(message: message) }
-                    }
+                    pipeline.submit { builder in builder.ingest(batch: batch) }
                 }, report: report)
             } else if name.lowercased().hasSuffix(".7z") {
                 try readArchive(url, consume: consume, report: report)

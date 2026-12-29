@@ -120,6 +120,82 @@ enum Parquet {
         ("vrate_barometric", "vrate_barometric"), ("vrate_inertial", "vrate_inertial"),
         ("selected_altitude", "selected_altitude"), ("selected_altitude_fms", "selected_fms"),
     ]
+    static let textIndex = Dictionary(uniqueKeysWithValues: texts.enumerated().map { ($0.element, $0.offset) })
+    /// By the key in jet1090's JSON (and the column name).
+    static let numberIndex: [String: Int] = {
+        var index: [String: Int] = [:]
+        for (n, (column, key)) in numbers.enumerated() {
+            index[key] = n
+            index[column] = index[column] ?? n
+        }
+        return index
+    }()
+    /// Columns that belong to a Comm-B register (apart when ambiguous).
+    static let commBColumns = Set(registers.flatMap { $0.fields.map { numberIndex[$0.column]! } })
+
+    /// One row, read as jet1090's message (`Builder.ingest(batch:)`).
+    struct Row: AircraftMessage {
+        let batch: Batch
+        let row: Int
+        /// The registers of an ambiguous Comm-B reply ("50,60"), else nil.
+        private let ambiguous: String?
+
+        init(batch: Batch, row: Int) {
+            self.batch = batch
+            self.row = row
+            let bds = Parquet.textIndex["bds"]!
+            // A String only for the few ambiguous replies.
+            let comma = batch.ranges[bds][row].map { batch.text[bds][$0].contains(UInt8(ascii: ",")) } ?? false
+            ambiguous = comma ? batch.text(bds, row) : nil
+        }
+
+        private func value(_ n: Int) -> Double? {
+            let value = batch.number[n][row]
+            return value.isNaN ? nil : value
+        }
+
+        func number(_ key: String) -> Double? {
+            guard let n = Parquet.numberIndex[key], key != "timestamp", key != "df", key != "rssi" else { return nil }
+            if ambiguous != nil, Parquet.commBColumns.contains(n) { return nil }
+            return value(n)
+        }
+
+        func text(_ key: String) -> String? {
+            guard let n = Parquet.textIndex[key], let value = batch.text(n, row) else { return nil }
+            let trimmed = value.trimmingCharacters(in: .whitespaces)
+            return trimmed.isEmpty ? nil : trimmed
+        }
+
+        struct Register: MessageFields {
+            let row: Row
+            let fields: [(column: String, key: String)]
+
+            func number(_ key: String) -> Double? {
+                guard let field = fields.first(where: { $0.key == key }), let n = Parquet.numberIndex[field.column] else { return nil }
+                return row.value(n)
+            }
+
+            func text(_ key: String) -> String? { nil }
+        }
+
+        func register(_ key: String) -> Register? {
+            guard let ambiguous, key.hasPrefix("bds"), let entry = Parquet.registers.first(where: { "bds" + $0.bds == key }),
+                  ambiguous.contains(entry.bds) else { return nil }
+            return Register(row: self, fields: entry.fields)
+        }
+
+        var hasRegisters: Bool { ambiguous != nil }
+        var df: Int? { value(Parquet.numberIndex["df"]!).map { Int($0) } }
+        var rssi: Double? { value(Parquet.numberIndex["rssi"]!) }
+        var interrogator: String? { nil }
+        var isExternal: Bool { false }
+
+        var isSurface: Bool {
+            guard let range = batch.ranges[Parquet.textIndex["bds"]!][row] else { return false }
+            return batch.text[Parquet.textIndex["bds"]!][range].elementsEqual("06".utf8)
+        }
+    }
+
     /// The Comm-B registers' fields (columns), and their keys inside the
     /// register when the reply was ambiguous (`bds` "50,60").
     static let registers: [(bds: String, fields: [(column: String, key: String)])] = [
