@@ -26,27 +26,60 @@ enum HistoryTraces {
     }
 
     /// Changed when the simplification is: traces read again.
-    private static let version = 6
+    static let version = 6
 
-    /// Blocking. Nil: no trace (no file, or the aircraft not found).
-    static func trace(_ request: Request) -> TraceStore.Trace? {
+    /// Reads recordings; throws when they cannot be read.
+    typealias Loader = @Sendable ([URL]) throws -> [Series]
+
+    static let loader: Loader = { try RecordingLoader.load($0, progress: { _ in }) }
+
+    /// Blocking. Nil: no trace (no file, or the aircraft not found), or the
+    /// files could not be read (then nothing kept: tried again next time).
+    static func trace(_ request: Request, store: TraceStore = .shared, load: Loader = loader) -> TraceStore.Trace? {
         let fr24 = request.files.filter { $0.kind == .flightradar24 && $0.isReadable }
         let adsb = request.files.filter { $0.kind == .adsb && $0.isReadable }
         let files = fr24.isEmpty ? adsb : fr24
         guard !files.isEmpty else { return nil }
-        let names = (fr24 + adsb).map { relative($0.url) }.sorted().joined(separator: "\n")
-        if let kept = TraceStore.shared.trace(trip: request.id, files: names, version: version) { return kept }
-        var trace = read(files.map(\.url), request, fr24: !fr24.isEmpty)
+        let key = key(request, files: fr24 + adsb)
+        if let kept = store.trace(trip: request.id, files: key, version: version) { return kept }
+        guard var trace = read(files.map(\.url), request, fr24: !fr24.isEmpty, load: load) else { return nil }
+        var complete = true
         // The taxiing is in the recording only (surface positions, BDS 0,6).
         if !fr24.isEmpty, !adsb.isEmpty, trace.points.count >= 2 {
-            let taxi = read(adsb.map(\.url), request, fr24: false, groundOnly: true)
-            trace = merged(trace, taxi)
-
+            if let taxi = read(adsb.map(\.url), request, fr24: false, groundOnly: true, load: load) {
+                trace = merged(trace, taxi)
+            } else {
+                complete = false
+            }
         }
         let found = trace.points.count >= 2 ? trace : nil
-        TraceStore.shared.store(trip: request.id, file: files.first.map { relative($0.url) }, files: names,
-                                version: version, trace: found)
+        if complete {
+            store.store(trip: request.id, file: files.first.map { relative($0.url) }, files: key,
+                        version: version, trace: found)
+        }
         return found
+    }
+
+    /// What the kept trace depends on: the files (path, size, modification
+    /// time: a recording repaired in place is read again) and what is looked
+    /// for in them.
+    static func key(_ request: Request, files: [History.File]) -> String {
+        let fingerprints = files.map { file in
+            // Not URL.resourceValues: cached in the URL, it misses a change.
+            let attributes = try? FileManager.default.attributesOfItem(atPath: file.url.path)
+            let size = (attributes?[.size] as? NSNumber).map { "\($0)" } ?? "?"
+            let modified = (attributes?[.modificationDate] as? Date).map { "\($0.timeIntervalSince1970)" } ?? "?"
+            return "\(relative(file.url))\t\(size)\t\(modified)"
+        }.sorted()
+        let criteria = [
+            "address=\(request.address ?? "")",
+            "callsigns=\(request.callsigns.map { $0.uppercased() }.sorted().joined(separator: ","))",
+            "window=\(request.window.map { "\($0.lowerBound)...\($0.upperBound)" } ?? "")",
+            "ends=\(request.ends.map { "\($0.latitude),\($0.longitude)" }.joined(separator: ";"))",
+            "origin=\(request.origin ?? "")",
+            "destination=\(request.destination ?? "")",
+        ]
+        return (fingerprints + criteria).joined(separator: "\n")
     }
 
     /// Under the data folder (`rs1090/2025/…`).
@@ -60,9 +93,18 @@ enum HistoryTraces {
     /// threshold, simplified; on the ground, the surface positions (BDS
     /// 0,6) near the airports of the trip, all kept; in time order. With
     /// the events found on the full trajectory (runways, go-arounds,
-    /// holdings).
-    private static func read(_ urls: [URL], _ request: Request, fr24: Bool, groundOnly: Bool = false) -> TraceStore.Trace {
-        guard let series = try? RecordingLoader.load(urls, progress: { _ in }) else { return TraceStore.Trace() }
+    /// holdings). Nil when the files cannot be read; an empty trace when
+    /// they hold no message or not the aircraft.
+    private static func read(_ urls: [URL], _ request: Request, fr24: Bool, groundOnly: Bool = false,
+                             load: Loader) -> TraceStore.Trace? {
+        let series: [Series]
+        do {
+            series = try load(urls)
+        } catch RecordingLoader.LoadError.empty {
+            return TraceStore.Trace()
+        } catch {
+            return nil
+        }
         let candidates = series.filter { !$0.positions.isEmpty }
         let mine: Series?
         if fr24 {

@@ -4,11 +4,12 @@ import Foundation
 /// The trajectories of past trips, simplified, in a DuckDB file
 /// (`~/Library/Caches/travel/traces.duckdb`): one row per trip in `trips`,
 /// with the file it was read from (its path under the data folder) and the
-/// files it had, and its points in `points`. Read again when the trip's
-/// files or the simplification change. Without DuckDB (another Travel has
+/// key of what it was read from (the files with their size and modification
+/// time, and the criteria), and its points in `points`. Read again when
+/// that key or the simplification changes. Without DuckDB (another Travel has
 /// the file open), nothing is kept.
 final class TraceStore: @unchecked Sendable {
-    static let shared = TraceStore()
+    static let shared = TraceStore(url: url)
 
     struct Trace: Sendable {
         var points: [LatLon]
@@ -38,10 +39,11 @@ final class TraceStore: @unchecked Sendable {
     private var database: duckdb_database?
     private var connection: duckdb_connection?
 
-    private init() {
-        try? FileManager.default.createDirectory(at: Self.url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    /// A store in this file (tests: a temporary one).
+    init(url: URL) {
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         var database: duckdb_database?
-        guard duckdb_open(Self.url.path, &database) == DuckDBSuccess else { return }
+        guard duckdb_open(url.path, &database) == DuckDBSuccess else { return }
         var connection: duckdb_connection?
         guard duckdb_connect(database, &connection) == DuckDBSuccess else {
             duckdb_close(&database)
@@ -53,7 +55,7 @@ final class TraceStore: @unchecked Sendable {
             CREATE TABLE IF NOT EXISTS trips (
                 trip VARCHAR PRIMARY KEY,
                 file VARCHAR,      -- what the trajectory was read from, under the data folder
-                files VARCHAR,     -- the trip's files then, one per line
+                files VARCHAR,     -- the key: files (path, size, mtime) and criteria, one per line
                 version INTEGER,   -- of the simplification
                 points INTEGER,
                 read_at TIMESTAMP DEFAULT current_timestamp
