@@ -39,7 +39,7 @@ struct ResolverSettings: Codable, Hashable, Sendable {
             case .aiploader: "Japan, Korea, Kazakhstan…: <region>/<country>/<date>.tar.zst, or <country>/<date>.tar.zst"
             case .nasr: "28DaySubscription_Effective_*.zip, as traffic downloads them"
             case .nat: "The tracks of the flights, one file per date"
-            case .xplane: "A folder or archive of X-Plane navigation data (xplane11_native_1901.zip): only completes the others (frequency, range, declination), and the routes found nowhere else"
+            case .xplane: "A folder or archive of X-Plane navigation data (xplane12-native-2613-r1.zip): only completes the others (frequency, range, declination), and the routes found nowhere else"
             }
         }
 

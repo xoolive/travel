@@ -649,9 +649,10 @@ struct AiracInventory: Sendable {
             .compactMap { try? files.attributesOfItem(atPath: $0.path)[.modificationDate] as? Date }
             .max()
             .map { Date.ISO8601FormatStyle().year().month().day().format($0) }
-        // xplane11_native_1901.zip, or a folder named after its cycle
+        // xplane11_native_1901.zip, xplane12-native-2613-r1.zip (Navigraph,
+        // a revision after the cycle), or a folder named after its cycle
         xplaneCycles = unique(names(.xplane).compactMap { name in
-            firstMatch(name, #"(?<!\d)\d{4}(?=(\.zip)?$)"#)
+            firstMatch(name, #"(?<!\d)\d{4}(?=([-_][rR]\d+)?(\.zip)?$)"#)
         })
         natDates = unique(names(.nat).compactMap { firstMatch($0, #"^\d{4}-\d{2}-\d{2}"#) })
 

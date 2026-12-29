@@ -101,7 +101,8 @@ struct SettingsAndLayersTests {
                 "\(inventory.countries(of: [.aiploader]).map(\.name))")
         #expect(inventory.nasrCycles.contains("2613"))
         #expect(inventory.cifpCycles == ["2612", "2613"])
-        #expect(inventory.xplaneCycles == ["1901"])
+        // xplane11_native_1901.zip, xplane12-native-2613-r1.zip
+        #expect(inventory.xplaneCycles == ["1901", "2613"])
         #expect(inventory.arcgisLayers.contains("airports"))
         #expect(inventory.countries.first { $0.name == "China" }?.entries.first { $0.provider == .eaipchina }?.editions.first == "2701")
     }
