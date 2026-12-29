@@ -92,8 +92,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 func chooseFiles(for state: AppState) {
     let panel = NSOpenPanel()
     panel.allowsMultipleSelection = true
-    panel.canChooseDirectories = false
-    panel.message = "Choose jet1090 or ship162 recordings (.jsonl, .jsonl.zst or .jsonl.7z), or flight plans (.flight.json)"
+    panel.canChooseDirectories = true
+    panel.message = "Choose jet1090 or ship162 recordings (.jsonl, .jsonl.zst, .jsonl.7z, .parquet or a folder of Parquet files), or flight plans (.flight.json)"
     if panel.runModal() == .OK { state.add(panel.urls) }
 }
 

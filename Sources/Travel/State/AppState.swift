@@ -13,7 +13,7 @@ struct SourceItem: Identifiable, Hashable {
         id = url.path
         self.url = url
         var stem = url.lastPathComponent
-        for suffix in [".zst", ".7z", ".jsonl", ".json"] where stem.lowercased().hasSuffix(suffix) {
+        for suffix in [".zst", ".7z", ".jsonl", ".json", ".parquet"] where stem.lowercased().hasSuffix(suffix) {
             stem.removeLast(suffix.count)
         }
         // Names such as 20260903_AA87049241_LFBO_EHAM or 20260617_rotterdam_kinderdijk.
@@ -2112,7 +2112,7 @@ final class AppState {
             .sorted { $0.lastPathComponent < $1.lastPathComponent }
         guard !urls.isEmpty else {
             if plans.isEmpty {
-                loadError = "Drop jet1090 or ship162 recordings (.jsonl, .jsonl.zst or .jsonl.7z) or flight plans (.flight.json)."
+                loadError = "Drop jet1090 or ship162 recordings (.jsonl, .jsonl.zst, .jsonl.7z or Parquet) or flight plans (.flight.json)."
             }
             return
         }

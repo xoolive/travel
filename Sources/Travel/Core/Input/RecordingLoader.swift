@@ -2,7 +2,8 @@ import Foundation
 import libzstd
 
 /// Reads jet1090 and ship162 decoded output: one JSON object per line,
-/// plain or compressed (`.jsonl`, `.jsonl.zst`, `.jsonl.7z`).
+/// plain or compressed (`.jsonl`, `.jsonl.zst`, `.jsonl.7z`); jet1090's
+/// Parquet files and Delta tables (`Parquet`).
 enum RecordingLoader {
     enum LoadError: LocalizedError {
         case unreadable(String)
@@ -26,6 +27,7 @@ enum RecordingLoader {
     static func isSupported(_ url: URL) -> Bool {
         let name = url.lastPathComponent.lowercased()
         return suffixes.contains { name.hasSuffix($0) } || Flightradar24.isExport(url) || Strava.isExport(url)
+            || Parquet.isSupported(url)
     }
 
     /// Blocking; call off the main thread. `progress` receives 0...1.
@@ -76,7 +78,13 @@ enum RecordingLoader {
                 pipeline.submit(Array(carry[...newline]))
                 carry.removeSubrange(...newline)
             }
-            if name.lowercased().hasSuffix(".7z") {
+            if Parquet.isSupported(url) {
+                try Parquet.read(url, consume: { batch in
+                    pipeline.submit { builder in
+                        for message in batch.messages() { builder.ingest(message: message) }
+                    }
+                }, report: report)
+            } else if name.lowercased().hasSuffix(".7z") {
                 try readArchive(url, consume: consume, report: report)
             } else {
                 try readFile(url, consume: consume, report: report)
@@ -232,13 +240,18 @@ private final class Pipeline: @unchecked Sendable {
 
     /// Called by the reading thread only.
     func submit(_ block: [UInt8]) {
+        submit { builder in block.withUnsafeBytes { builder.ingest(block: $0) } }
+    }
+
+    /// Work on a builder of its own, on another core; merged in order.
+    func submit(_ work: @escaping @Sendable (Builder) -> Void) {
         slots.wait()
         let index = submitted
         submitted += 1
         group.enter()
         queue.async { [self] in
             let builder = Builder()
-            block.withUnsafeBytes { builder.ingest(block: $0) }
+            work(builder)
             let series = builder.take()
             lock.withLock { parsed[index] = series }
             slots.signal()
