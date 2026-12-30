@@ -91,6 +91,7 @@ struct GlobeView: NSViewRepresentable {
     var onHoverRadar: ([String]) -> Void = { _ in }
     var onSelectRadar: (String) -> Void = { _ in }
     var onSelectReceiver: (String) -> Void = { _ in }
+    var onSelectAirport: (Airports.Entry) -> Void = { _ in }
     /// A mark clicked (the fix looked up, to take it away).
     var onSelectMark: (String) -> Void = { _ in }
     var onSelectNavaid: (String) -> Void = { _ in }
@@ -133,6 +134,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.onHoverRadar = onHoverRadar
         coordinator.onSelectRadar = onSelectRadar
         coordinator.onSelectReceiver = onSelectReceiver
+        coordinator.onSelectAirport = onSelectAirport
         coordinator.onSelectNavaid = onSelectNavaid
         coordinator.onSelectMark = onSelectMark
         coordinator.onSelectHistoryAirport = onSelectHistoryAirport
@@ -197,6 +199,7 @@ struct GlobeView: NSViewRepresentable {
         var onHoverRadar: ([String]) -> Void = { _ in }
         var onSelectRadar: (String) -> Void = { _ in }
         var onSelectReceiver: (String) -> Void = { _ in }
+        var onSelectAirport: (Airports.Entry) -> Void = { _ in }
         var style: GlobeStyle?
 
         var annotations: [String: TargetAnnotation] = [:]
@@ -643,8 +646,9 @@ struct GlobeView: NSViewRepresentable {
                 return
             }
             if let airport = view.annotation as? AirportAnnotation {
-                // Hovering shows its card: a click does nothing.
+                // Hovering shows its card; a click goes there (as Go To).
                 mapView.deselectAnnotation(airport, animated: false)
+                onSelectAirport(airport.airport)
                 return
             }
             guard let annotation = view.annotation as? TargetAnnotation else { return }

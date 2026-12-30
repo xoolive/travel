@@ -48,6 +48,7 @@ struct MapPane: View {
             onHoverRadar: { state.hoveredInterrogators = $0 },
             onSelectRadar: { state.selectedRadar = state.selectedRadar == $0 ? nil : $0 },
             onSelectReceiver: { state.selectedReceiver = state.selectedReceiver == $0 ? nil : $0 },
+            onSelectAirport: { state.goTo($0) },
             onSelectMark: { if $0 == AppState.searchedFixID { state.searchedFix = nil } },
             onSelectNavaid: { state.selectNavaid(state.selectedNavaid == $0 ? nil : $0) },
             onSelectHistoryAirport: { state.selectHistoryAirport($0) },

@@ -10,6 +10,8 @@ struct ReceiverCard: View {
     let close: () -> Void
     /// Its town (OpenStreetMap), once known.
     @State private var place: String?
+    /// How far back the rate is drawn.
+    @AppStorage("receiver.rateMinutes") private var minutes = 5
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -41,12 +43,22 @@ struct ReceiverCard: View {
             }
 
             if rates.count > 1 {
-                RateChart(values: rates)
+                RateChart(values: Array(rates.suffix(minutes * 60)), seconds: minutes * 60)
                     .frame(height: 90)
                     .padding(.top, 6)
-                Text("Messages per second, last \(max(1, rates.count / 60)) min")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                HStack {
+                    Text("Messages per second")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    Picker("Last", selection: $minutes) {
+                        ForEach([5, 10, 15], id: \.self) { Text("\($0) min").tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .controlSize(.small)
+                    .fixedSize()
+                }
             }
 
             Divider()
@@ -82,19 +94,33 @@ struct ReceiverCard: View {
 }
 
 /// The rate over time, with its scale on the left.
+/// The latest value on the right edge, older ones scrolling left.
 private struct RateChart: View {
     let values: [Int]
+    /// The width of the chart, in seconds.
+    let seconds: Int
 
     var body: some View {
+        let first = seconds - values.count
         Chart(Array(values.enumerated()), id: \.offset) { index, value in
-            AreaMark(x: .value("Second", index), y: .value("msg/s", value))
+            AreaMark(x: .value("Second", first + index), y: .value("msg/s", value))
                 .foregroundStyle(Color.green.opacity(0.18))
-            LineMark(x: .value("Second", index), y: .value("msg/s", value))
+            LineMark(x: .value("Second", first + index), y: .value("msg/s", value))
                 .foregroundStyle(Color.green)
                 .lineStyle(StrokeStyle(lineWidth: 1.2))
         }
-        .chartXAxis(.hidden)
-        .chartXScale(domain: 0...max(values.count - 1, 1))
+        .chartXScale(domain: 0...max(seconds - 1, 1))
+        .chartXAxis {
+            AxisMarks(values: Array(stride(from: seconds - 1, through: 0, by: -60 * max(1, seconds / 300)))) { value in
+                AxisGridLine().foregroundStyle(.secondary.opacity(0.2))
+                AxisValueLabel {
+                    if let second = value.as(Int.self) {
+                        let ago = (seconds - 1 - second) / 60
+                        Text(ago == 0 ? "now" : "−\(ago)").font(.caption2.monospacedDigit())
+                    }
+                }
+            }
+        }
         .chartYAxis {
             AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
                 AxisGridLine().foregroundStyle(.secondary.opacity(0.3))

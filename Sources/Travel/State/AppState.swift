@@ -478,7 +478,7 @@ final class AppState {
         for serial in serials {
             var rates = receiverRates[serial] ?? []
             rates.append(statistics[serial]?.messages ?? 0)
-            if rates.count > 300 { rates.removeFirst(rates.count - 300) }
+            if rates.count > 900 { rates.removeFirst(rates.count - 900) }
             receiverRates[serial] = rates
             if statistics[serial] != nil, receiverSince[serial] == nil { receiverSince[serial] = Date() }
         }
