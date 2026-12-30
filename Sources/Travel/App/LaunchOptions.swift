@@ -49,7 +49,8 @@ extension ContentView {
             }
         }
         // --ils ESSA: the localizers of an airport. --ils-reading IDENT DDM
-        // [SPREAD] [estimated|invalid]: what one of them says (repeatable).
+        // [SPREAD] [estimated|invalid] [@UNIX]: what one of them says, at
+        // the end of a window of a second (repeatable).
         if let i = options.firstIndex(of: "--ils"), i + 1 < options.count {
             let airport = options[i + 1].uppercased()
             state.shownLocalizers = await Task.detached { Localizer.at(airport) }.value
@@ -58,10 +59,12 @@ extension ContentView {
                       let ddm = Double(options[k + 2]) else { continue }
                 let rest = options.dropFirst(k + 3).prefix { !$0.hasPrefix("--") }
                 let spread = rest.first.flatMap(Double.init)
+                let time = rest.first { $0.hasPrefix("@") }.flatMap { Double($0.dropFirst()) } ?? 0
                 let side: LocalizerReading.Side = abs(ddm) <= 0.015 ? .onCourse : ddm > 0 ? .left : .right
-                state.localizerReadings[localizer.id] = LocalizerReading(
-                    time: 0, ddm: ddm, side: rest.contains("invalid") ? .unknown : side, valid: !rest.contains("invalid"),
-                    estimated: rest.contains("estimated"), ddmSpread: spread)
+                state.localizerReadings[localizer.id, default: []].append(LocalizerReading(
+                    time: time, ddm: ddm, side: rest.contains("invalid") ? .unknown : side, valid: !rest.contains("invalid"),
+                    estimated: rest.contains("estimated"), ddmSpread: spread))
+                state.localizerReadings[localizer.id]?.sort { $0.time < $1.time }
             }
         }
         // --start NAME: a saved source started (repeatable).

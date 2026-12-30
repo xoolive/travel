@@ -93,7 +93,10 @@ struct Localizer: Sendable, Equatable, Identifiable {
 struct LocalizerReading: Sendable, Equatable {
     enum Side: String, Sendable { case left, right, onCourse, unknown }
 
+    /// The end of its window (Unix seconds).
     var time: Double
+    /// Seconds.
+    var window: Double = 1
     var ddm: Double
     var side: Side
     var valid: Bool
@@ -101,6 +104,15 @@ struct LocalizerReading: Sendable, Equatable {
     var estimated: Bool = false
     /// Spread of the DDM over the frame (DDM units).
     var ddmSpread: Double?
+}
+
+extension Array where Element == LocalizerReading {
+    /// The frame covering `time` (its window, half a second more); the
+    /// latest without a time (live).
+    func reading(at time: Double?) -> LocalizerReading? {
+        guard let time else { return last }
+        return last { $0.time - $0.window - 0.25 <= time && time <= $0.time + 0.5 }
+    }
 }
 
 /// A reading turned into what the map draws from the antenna.

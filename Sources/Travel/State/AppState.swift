@@ -466,9 +466,9 @@ final class AppState {
     /// Localizers shown on the map, with what was last received of each
     /// (by `Localizer.id`).
     var shownLocalizers: [Localizer] = []
-    var localizerReadings: [String: LocalizerReading] = [:]
+    var localizerReadings: [String: [LocalizerReading]] = [:]
     var localizerCones: [LocalizerCone] {
-        shownLocalizers.map { LocalizerCone($0, reading: localizerReadings[$0.id]) }
+        shownLocalizers.map { LocalizerCone($0, reading: localizerReadings[$0.id]?.reading(at: replayTime)) }
     }
 
     /// The sensors of running SeRo sources, where they stand.
