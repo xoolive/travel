@@ -188,7 +188,9 @@ extension GlobeView.Coordinator {
 
     func syncReceivers(_ receivers: [ReceiverMark], on map: MKMapView) {
         let wanted = Dictionary(receivers.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
-        let stale = receiverAnnotations.filter { wanted[$0.key].map { !$0.sameIcon(as: $0) } ?? true }
+        let stale = receiverAnnotations.filter { id, annotation in
+            wanted[id].map { !$0.sameIcon(as: annotation.mark) } ?? true
+        }
         if !stale.isEmpty {
             map.removeAnnotations(Array(stale.values))
             for id in stale.keys { receiverAnnotations[id] = nil }

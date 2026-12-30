@@ -48,6 +48,23 @@ extension ContentView {
                 state.start(source)
             }
         }
+        // --start NAME: a saved source started (repeatable).
+        for (i, option) in options.enumerated() where option == "--start" && i + 1 < options.count {
+            if let source = state.liveSources.first(where: { $0.name == options[i + 1] }) { state.start(source) }
+        }
+        // --receiver NAME: its card opened once it is on the map.
+        if let i = options.firstIndex(of: "--receiver"), i + 1 < options.count {
+            let name = options[i + 1]
+            Task { @MainActor in
+                for _ in 0..<60 {
+                    if let mark = state.receiverMarks.first(where: { $0.name == name }) {
+                        state.selectedReceiver = mark.id
+                        return
+                    }
+                    try? await Task.sleep(for: .seconds(1))
+                }
+            }
+        }
         if !backfill.isEmpty { state.backfill(backfill) }
         if options.contains("--table") { state.showsTable = true }
         // --wind [hPa]: the wind layer on, at that level (250 by default).

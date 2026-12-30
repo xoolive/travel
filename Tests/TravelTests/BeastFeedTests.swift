@@ -12,6 +12,13 @@ import Testing
         #expect(BeastFeed.position("") == nil)
     }
 
+    @Test func townOfAReverseGeocoding() {
+        let json: [String: Any] = ["name": "Rue X", "address": ["village": "Emmen", "county": "Luzern", "country": "Suisse", "country_code": "ch"]]
+        #expect(PlaceNames.town(in: json) == "Emmen, Suisse")
+        #expect(PlaceNames.town(in: ["name": "Somewhere"]) == "Somewhere")
+        #expect(PlaceNames.town(in: [:]) == nil)
+    }
+
     @Test func pastedSeroToken() {
         #expect(SeroFeed.cleaned(" \"abc-123\" ") == "abc-123")
         #expect(SeroFeed.cleaned("sero.token = \"abc-123\"") == "abc-123")

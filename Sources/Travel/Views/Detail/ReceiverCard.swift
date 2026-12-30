@@ -1,3 +1,4 @@
+import Charts
 import SwiftUI
 
 /// A receiver's card: where it stands, what it hears, its messages per
@@ -7,6 +8,8 @@ struct ReceiverCard: View {
     let rates: [Int]
     let since: Date?
     let close: () -> Void
+    /// Its town (OpenStreetMap), once known.
+    @State private var place: String?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -33,15 +36,15 @@ struct ReceiverCard: View {
             .font(.callout)
 
             HStack(spacing: 18) {
-                figure("\(receiver.statistics?.aircraft ?? 0)", "aircraft (1 min)")
+                figure("\(receiver.statistics?.aircraft ?? 0)", "aircraft")
                 figure("\(receiver.statistics?.messages ?? 0)", "msg/s")
-                figure(average.map { String(format: "%.0f", $0) } ?? "–", "msg/s (1 min)")
             }
 
             if rates.count > 1 {
-                Sparkline(values: rates)
-                    .frame(height: 44)
-                Text("Messages per second, last \(max(1, rates.count / 60)) min · peak \(rates.max() ?? 0)")
+                RateChart(values: rates)
+                    .frame(height: 90)
+                    .padding(.top, 6)
+                Text("Messages per second, last \(max(1, rates.count / 60)) min")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
@@ -49,20 +52,19 @@ struct ReceiverCard: View {
             Divider()
             Grid(alignment: .leading, horizontalSpacing: 10, verticalSpacing: 3) {
                 row(receiver.kind == "SeRo sensor" ? "Serial" : "Address", receiver.address)
-                row("Position", CoordinatesText.format(receiver.position))
+                row("Place", place ?? CoordinatesText.format(receiver.position))
                 if let altitude = receiver.altitude { row("Altitude", "\(Int(altitude.rounded())) m") }
                 if let since { row("Heard since", since.formatted(date: .omitted, time: .shortened)) }
             }
             .font(.callout)
         }
         .padding(14)
+        .task(id: PlaceNames.key(receiver.position)) {
+            place = await PlaceNames.shared.cached(receiver.position)
+            if place == nil { place = await PlaceNames.shared.name(of: receiver.position) }
+        }
     }
 
-    private var average: Double? {
-        let minute = rates.suffix(60)
-        guard !minute.isEmpty else { return nil }
-        return Double(minute.reduce(0, +)) / Double(minute.count)
-    }
 
     private func figure(_ value: String, _ caption: String) -> some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -79,31 +81,24 @@ struct ReceiverCard: View {
     }
 }
 
-/// A line of values, scaled to its highest, filled below.
-private struct Sparkline: View {
+/// The rate over time, with its scale on the left.
+private struct RateChart: View {
     let values: [Int]
 
     var body: some View {
-        GeometryReader { geometry in
-            let top = Double(max(values.max() ?? 1, 1))
-            let step = geometry.size.width / Double(max(values.count - 1, 1))
-            let points = values.enumerated().map { index, value in
-                CGPoint(x: Double(index) * step, y: geometry.size.height * (1 - Double(value) / top))
-            }
-            ZStack {
-                Path { path in
-                    path.move(to: CGPoint(x: 0, y: geometry.size.height))
-                    points.forEach { path.addLine(to: $0) }
-                    path.addLine(to: CGPoint(x: points.last?.x ?? 0, y: geometry.size.height))
-                    path.closeSubpath()
-                }
-                .fill(Color.green.opacity(0.18))
-                Path { path in
-                    guard let first = points.first else { return }
-                    path.move(to: first)
-                    points.dropFirst().forEach { path.addLine(to: $0) }
-                }
-                .stroke(Color.green, lineWidth: 1.2)
+        Chart(Array(values.enumerated()), id: \.offset) { index, value in
+            AreaMark(x: .value("Second", index), y: .value("msg/s", value))
+                .foregroundStyle(Color.green.opacity(0.18))
+            LineMark(x: .value("Second", index), y: .value("msg/s", value))
+                .foregroundStyle(Color.green)
+                .lineStyle(StrokeStyle(lineWidth: 1.2))
+        }
+        .chartXAxis(.hidden)
+        .chartXScale(domain: 0...max(values.count - 1, 1))
+        .chartYAxis {
+            AxisMarks(position: .leading, values: .automatic(desiredCount: 3)) { _ in
+                AxisGridLine().foregroundStyle(.secondary.opacity(0.3))
+                AxisValueLabel().font(.caption2.monospacedDigit())
             }
         }
     }
