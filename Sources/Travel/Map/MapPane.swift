@@ -38,6 +38,7 @@ struct MapPane: View {
                 VorFan(session, declination: state.vorDeclination(session),
                        time: state.replayTime, receiver: state.vorReceiver)
             },
+            localizers: state.localizerCones,
             style: style,
             focus: focus,
             zoomRequest: zoomRequest,

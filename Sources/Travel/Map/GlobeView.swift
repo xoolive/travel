@@ -83,6 +83,7 @@ struct GlobeView: NSViewRepresentable {
     var myLocation: LatLon?
     /// Radials decoded by voracious, from their station.
     var vorFans: [VorFan] = []
+    var localizers: [LocalizerCone] = []
     var style: GlobeStyle
     var focus: MapFocus?
     /// Incremented to frame the data closely.
@@ -141,6 +142,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.planLegs = planLegs
         coordinator.onHoverPlanLeg = onHoverPlanLeg
         coordinator.syncVorFans(vorFans, on: map)
+        coordinator.syncLocalizers(localizers, on: map)
         coordinator.syncMyLocation(myLocation, on: map)
         // Another set: its size, else its ends (VORs and DMEs swapped, data read again).
         if coordinator.navaids.count != navaids.count || coordinator.selectedNavaid != selectedNavaid
@@ -302,6 +304,8 @@ struct GlobeView: NSViewRepresentable {
         var airportHeading = 0.0
         var shownVorFans: [VorFan] = []
         var vorFanOverlays: [MKOverlay] = []
+        var shownLocalizers: [LocalizerCone] = []
+        var localizerOverlays: [MKOverlay] = []
         var onSelectNavaid: (String) -> Void = { _ in }
         var onSelectMark: (String) -> Void = { _ in }
         var onSelectHistoryAirport: (String) -> Void = { _ in }
@@ -537,6 +541,7 @@ struct GlobeView: NSViewRepresentable {
             if let renderer = historyHighlightRenderer(for: overlay) { return renderer }
             if let renderer = surfaceRenderer(for: overlay) { return renderer }
             if let renderer = vorFanRenderer(for: overlay) { return renderer }
+            if let renderer = localizerRenderer(for: overlay) { return renderer }
             if let wedge = overlay as? MKPolygon, wedge.title == DebugRadials.wedgeTitle {
                 let renderer = MKPolygonRenderer(polygon: wedge)
                 renderer.fillColor = NSColor.systemTeal.withAlphaComponent(0.2)

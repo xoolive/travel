@@ -48,6 +48,22 @@ extension ContentView {
                 state.start(source)
             }
         }
+        // --ils ESSA: the localizers of an airport. --ils-reading IDENT DDM
+        // [SPREAD] [estimated|invalid]: what one of them says (repeatable).
+        if let i = options.firstIndex(of: "--ils"), i + 1 < options.count {
+            let airport = options[i + 1].uppercased()
+            state.shownLocalizers = await Task.detached { Localizer.at(airport) }.value
+            for (k, option) in options.enumerated() where option == "--ils-reading" && k + 2 < options.count {
+                guard let localizer = state.shownLocalizers.first(where: { $0.ident == options[k + 1].uppercased() }),
+                      let ddm = Double(options[k + 2]) else { continue }
+                let rest = options.dropFirst(k + 3).prefix { !$0.hasPrefix("--") }
+                let spread = rest.first.flatMap(Double.init)
+                let side: LocalizerReading.Side = abs(ddm) <= 0.015 ? .onCourse : ddm > 0 ? .left : .right
+                state.localizerReadings[localizer.id] = LocalizerReading(
+                    time: 0, ddm: ddm, side: rest.contains("invalid") ? .unknown : side, valid: !rest.contains("invalid"),
+                    estimated: rest.contains("estimated"), ddmSpread: spread)
+            }
+        }
         // --start NAME: a saved source started (repeatable).
         for (i, option) in options.enumerated() where option == "--start" && i + 1 < options.count {
             if let source = state.liveSources.first(where: { $0.name == options[i + 1] }) { state.start(source) }

@@ -15,11 +15,11 @@ enum Airac {
         return reference + (first + Double(number - 1)) * period
     }
 
-    static func unzip(_ zip: URL) -> Data? {
+    static func unzip(_ zip: URL, member: String? = nil) -> Data? {
         guard FileManager.default.fileExists(atPath: zip.path) else { return nil }
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
-        process.arguments = ["-p", zip.path]
+        process.arguments = ["-p", zip.path] + (member.map { [$0] } ?? [])
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice

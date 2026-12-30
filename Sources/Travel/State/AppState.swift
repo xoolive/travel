@@ -463,6 +463,14 @@ final class AppState {
     /// Registrations and type codes of aircraft.
     private(set) var database: AircraftDatabase
     @ObservationIgnored private var feeds: [UUID: LiveFeeding] = [:]
+    /// Localizers shown on the map, with what was last received of each
+    /// (by `Localizer.id`).
+    var shownLocalizers: [Localizer] = []
+    var localizerReadings: [String: LocalizerReading] = [:]
+    var localizerCones: [LocalizerCone] {
+        shownLocalizers.map { LocalizerCone($0, reading: localizerReadings[$0.id]) }
+    }
+
     /// The sensors of running SeRo sources, where they stand.
     private(set) var seroPositions: [UUID: [SeroFeed.Sensor]] = [:]
     /// What each receiver heard in the last second, by serial; and its
