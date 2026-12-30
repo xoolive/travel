@@ -2663,7 +2663,7 @@ dependencies = [
 [[package]]
 name = "rs1090"
 version = "0.9.0"
-source = "git+https://github.com/xoolive/jet1090?rev=23331d5ea3c20efb448bf52eefc587524f03d65d#23331d5ea3c20efb448bf52eefc587524f03d65d"
+source = "git+https://github.com/xoolive/jet1090?rev=8b5a6be6a2578904a47d8f4429842263c9b3b895#8b5a6be6a2578904a47d8f4429842263c9b3b895"
 dependencies = [
  "ansi_term",
  "async-compression",
