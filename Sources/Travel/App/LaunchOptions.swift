@@ -67,6 +67,10 @@ extension ContentView {
                 state.localizerReadings[localizer.id]?.sort { $0.time < $1.time }
             }
         }
+        // --runway LFBO 32L: as a click on its designator (its localizer).
+        if let i = options.firstIndex(of: "--runway"), i + 2 < options.count {
+            state.toggleLocalizer(airport: options[i + 1].uppercased(), runway: options[i + 2].uppercased())
+        }
         // --start NAME: a saved source started (repeatable).
         for (i, option) in options.enumerated() where option == "--start" && i + 1 < options.count {
             if let source = state.liveSources.first(where: { $0.name == options[i + 1] }) { state.start(source) }

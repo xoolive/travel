@@ -111,6 +111,8 @@ final class VorStream: ReceiverListener, @unchecked Sendable {
     private let deliver: @MainActor ([VorObservation], [String], Bool) -> Void
     /// Spectrum lines (a waterfall shown), on the main actor as they come.
     private let spectrum: (@MainActor (Double, UInt32, [Float]) -> Void)?
+    /// A localizer's frames, on the main actor as they come.
+    var localizer: (@MainActor (IlsObservation) -> Void)?
 
     /// `deliver(radials, errors, ended)` runs on the main actor.
     init(deliver: @escaping @MainActor ([VorObservation], [String], Bool) -> Void,
@@ -146,6 +148,11 @@ final class VorStream: ReceiverListener, @unchecked Sendable {
         schedule()
     }
 
+    func onLocalizer(observation: IlsObservation) {
+        guard let localizer else { return }
+        DispatchQueue.main.async { MainActor.assumeIsolated { localizer(observation) } }
+    }
+
     func onRetuned(centerMhz: Double, outsideMhz: [Double]) {}
     func onSampleRate(sampleRate: UInt32) {}
     func onFiles(paths: [String]) {}
@@ -178,6 +185,7 @@ final class PlaybackEnd: ReceiverListener, @unchecked Sendable {
     init(_ ended: @escaping @MainActor () -> Void) { self.ended = ended }
 
     func onRadial(observation: VorObservation) {}
+    func onLocalizer(observation: IlsObservation) {}
     func onRetuned(centerMhz: Double, outsideMhz: [Double]) {}
     func onSampleRate(sampleRate: UInt32) {}
     func onFiles(paths: [String]) {}

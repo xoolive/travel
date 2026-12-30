@@ -45,6 +45,25 @@ struct ContentView: View {
                     Spacer()
                     controls
                 }
+                // A runway's localizer: what it is, what was received.
+                if let localizer = state.selectedLocalizerItem {
+                    HStack {
+                        Spacer()
+                        LocalizerCard(
+                            localizer: localizer,
+                            reading: state.localizerReadings[localizer.id]?.reading(at: state.replayTime),
+                            receivers: state.sdrSources.map { entry in
+                                (entry.source.id, entry.source.name, entry.plugged,
+                                 state.isReceivingLocalizer(localizer, on: entry.source.id))
+                            },
+                            receive: { state.receiveLocalizer(localizer, on: $0) },
+                            stopReceiving: { state.stopReceivingLocalizer(localizer, on: $0) }
+                        ) { state.closeLocalizer(localizer.id) }
+                            .frame(width: 300)
+                            .floatingPanel(corner: 14)
+                    }
+                    .transition(.opacity)
+                }
                 // A receiver: what it hears.
                 if let receiver = state.selectedReceiverMark {
                     HStack {

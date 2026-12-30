@@ -369,7 +369,7 @@ final class AppState {
         var marks: [TrackMark] = []
         for (icao, layout) in airportLayouts {
             for (n, runway) in layout.runways.enumerated() {
-                marks.append(TrackMark(id: "rwy\(icao)\(n)", kind: .runway, position: runway.position, label: runway.name))
+                marks.append(TrackMark(id: "rwy\(icao)/\(runway.name)/\(n)", kind: .runway, position: runway.position, label: runway.name))
             }
             for stand in layout.stands {
                 let highlighted = assigned[icao]?.contains(stand.name) == true
@@ -467,6 +467,35 @@ final class AppState {
     /// (by `Localizer.id`).
     var shownLocalizers: [Localizer] = []
     var localizerReadings: [String: [LocalizerReading]] = [:]
+    /// The localizer whose card is open (`Localizer.id`).
+    var selectedLocalizer: String?
+    var selectedLocalizerItem: Localizer? {
+        selectedLocalizer.flatMap { id in shownLocalizers.first { $0.id == id } }
+    }
+
+    /// A runway's designator clicked: its localizer drawn, its card
+    /// opened; clicked again, both gone. Nothing for a runway without one.
+    func toggleLocalizer(airport: String, runway: String) {
+        Task {
+            let found = await Task.detached { Localizer.at(airport) }.value
+            guard let localizer = found.first(where: { $0.runway == runway }) else {
+                endActivity(beginActivity("\(airport) \(runway)"), error: "\(airport) \(runway): no ILS")
+                return
+            }
+            if selectedLocalizer == localizer.id {
+                closeLocalizer(localizer.id)
+            } else {
+                if !shownLocalizers.contains(where: { $0.id == localizer.id }) { shownLocalizers.append(localizer) }
+                selectedLocalizer = localizer.id
+            }
+        }
+    }
+
+    /// Its card closed and its cone gone (unless received).
+    func closeLocalizer(_ id: String) {
+        if selectedLocalizer == id { selectedLocalizer = nil }
+        if localizerReadings[id]?.isEmpty ?? true { shownLocalizers.removeAll { $0.id == id } }
+    }
     var localizerCones: [LocalizerCone] {
         shownLocalizers.map { LocalizerCone($0, reading: localizerReadings[$0.id]?.reading(at: replayTime)) }
     }

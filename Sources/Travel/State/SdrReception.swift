@@ -58,6 +58,8 @@ struct SdrVorReception: Equatable {
     var centerMhz: Double
     var gain: SdrGain = .auto
     var vors: [Double] = []
+    /// Localizers received on it (with the VORs, or alone).
+    var localizers: [Localizer] = []
     var recording = SdrRecording()
     /// The device lost, and when it is opened again.
     var failure: String?
@@ -429,6 +431,7 @@ extension AppState {
                 self?.waterfalls[sourceID]?.append(centerMhz: center, sampleRate: rate, powerDb: power)
             }
         )
+        stream.localizer = { [weak self = self] observation in self?.receive(observation, on: sourceID) }
         let recording = reception.recording.ffi
         Task {
             let started = await Task.detached { () -> Result<(Receiver, UInt32, Double), Error> in
@@ -483,11 +486,11 @@ extension AppState {
         selectVorSession(id)
     }
 
-    /// Stops one VOR; the last one stops the device.
+    /// Stops one VOR; the last one (localizers too) stops the device.
     func stopReceiving(_ frequency: Double, on sourceID: UUID) {
         guard var reception = vorReceptions[sourceID] else { return }
         reception.vors.removeAll { abs($0 - frequency) < 0.001 }
-        if reception.vors.isEmpty {
+        if reception.vors.isEmpty, reception.localizers.isEmpty {
             stopReception(sourceID)
             return
         }
@@ -528,13 +531,15 @@ extension AppState {
             input: reception.uri, sampleRate: reception.sampleRate, centerMhz: reception.centerMhz,
             format: nil, windowSeconds: Voracious.window, paced: false
         )
+        stream.localizer = { [weak self = self] observation in self?.receive(observation, on: sourceID) }
         let requests = reception.vors.map { VorRequest(frequencyMhz: $0, recording: reception.recording.ffi) }
+        let localizers = reception.localizers.map { IlsRequest(frequencyMhz: $0.frequency) }
         let gain = reception.gain
         let spectrum = waterfalls[sourceID] != nil
         Task {
             let started = await Task.detached { () -> Result<Receiver, Error> in
                 Result {
-                    let receiver = try Receiver.start(settings: settings, vors: requests, listener: stream)
+                    let receiver = try Receiver.start(settings: settings, vors: requests, listener: stream, localizers: localizers)
                     if gain != .auto { try? receiver.setGain(gain: gain.setting) }
                     if spectrum { try? receiver.startSpectrum(size: 1024, linesPerSecond: 10) }
                     return receiver
@@ -668,5 +673,153 @@ extension AppState {
         guard let reception = vorReceptions[sourceID],
               let receiver = decoders[reception.url.path] as? Receiver else { return }
         Task.detached { try? receiver.stopSpectrum() }
+    }
+}
+
+// MARK: Localizers
+
+extension AppState {
+    func isReceivingLocalizer(_ localizer: Localizer, on sourceID: UUID) -> Bool {
+        vorReceptions[sourceID]?.localizers.contains { $0.id == localizer.id } ?? false
+    }
+
+    /// Starts receiving a localizer on an SDR: with its VORs when it
+    /// receives some (retuned if needed), else the device opened for it.
+    func receiveLocalizer(_ localizer: Localizer, on sourceID: UUID) {
+        guard let source = liveSources.first(where: { $0.id == sourceID }) else { return }
+        guard let (uri, driver) = deviceURI(source) else {
+            reportSdr(source.name, "not plugged in, or not an RTL-SDR or Airspy")
+            return
+        }
+        guard datalinkReceptions[sourceID] == nil else {
+            reportSdr(source.name, "receiving datalink; stop it first")
+            return
+        }
+        let frequency = localizer.frequency
+        if var reception = vorReceptions[sourceID] {
+            guard !isReceivingLocalizer(localizer, on: sourceID),
+                  let receiver = decoders[reception.url.path] as? Receiver else { return }
+            let all = reception.vors + reception.localizers.map(\.frequency) + [frequency]
+            let rate = reception.sampleRate
+            let center = reception.centerMhz
+            Task {
+                let result = await Task.detached { () -> Result<Double, Error> in
+                    Result {
+                        var tuned = center
+                        if !covers(sampleRate: rate, centerMhz: center, frequencyMhz: frequency) {
+                            guard let planned = planCenter(frequenciesMhz: all, sampleRate: rate, avoidDc: driver == "rtlsdr") else {
+                                throw VoraciousError.Refused(String(format: "%.2f MHz cannot be captured with the others at %.1f MS/s", frequency, Double(rate) / 1e6))
+                            }
+                            try receiver.tune(centerMhz: planned)
+                            tuned = planned
+                        }
+                        try receiver.addLocalizer(localizer: IlsRequest(frequencyMhz: frequency, windowSeconds: 1))
+                        return tuned
+                    }
+                }.value
+                switch result {
+                case let .success(tuned):
+                    reception.centerMhz = tuned
+                    reception.localizers.append(localizer)
+                    if vorReceptions[sourceID] != nil { vorReceptions[sourceID] = reception }
+                case let .failure(error):
+                    reportSdr(source.name, "\(error)")
+                }
+            }
+            return
+        }
+
+        // Alone: the device opened for it.
+        let url = URL(fileURLWithPath: "/sdr/\(sourceID.uuidString)")
+        var reception = SdrVorReception(
+            sourceID: sourceID, name: source.name, driver: driver, uri: uri,
+            sampleRate: SdrVorReception.defaultRate(driver)[0], centerMhz: frequency, url: url
+        )
+        reception.localizers = [localizer]
+        vorReceptions[sourceID] = reception
+        decoding.insert(url.path)
+        let activity = beginActivity("Receiving \(localizer.ident) on \(source.name)")
+        let stream = VorStream(
+            deliver: { [weak self = self] radials, errors, ended in
+                self?.receive(radials, errors: errors, from: url, ended: ended, activity: activity)
+            },
+            spectrum: { [weak self = self] center, rate, power in
+                self?.waterfalls[sourceID]?.append(centerMhz: center, sampleRate: rate, powerDb: power)
+            }
+        )
+        stream.localizer = { [weak self = self] observation in self?.receive(observation, on: sourceID) }
+        Task {
+            let started = await Task.detached { () -> Result<(Receiver, UInt32, Double), Error> in
+                var failure: Error = VoraciousError.Source("no sample rate accepted")
+                for rate in SdrVorReception.defaultRate(driver) {
+                    let center = planCenter(frequenciesMhz: [frequency], sampleRate: rate, avoidDc: driver == "rtlsdr") ?? frequency
+                    let settings = ReceiverSettings(input: uri, sampleRate: rate, centerMhz: center, format: nil, windowSeconds: Voracious.window, paced: false)
+                    do {
+                        let receiver = try Receiver.start(
+                            settings: settings, vors: [], listener: stream,
+                            localizers: [IlsRequest(frequencyMhz: frequency, windowSeconds: 1)]
+                        )
+                        return .success((receiver, rate, center))
+                    } catch {
+                        failure = error
+                    }
+                }
+                return .failure(failure)
+            }.value
+            switch started {
+            case let .success((receiver, rate, center)):
+                guard vorReceptions[sourceID] != nil else {
+                    Task.detached { receiver.stop() }
+                    return
+                }
+                decoders[url.path] = receiver
+                reception.sampleRate = rate
+                reception.centerMhz = center
+                vorReceptions[sourceID] = reception
+            case let .failure(error):
+                vorReceptions[sourceID] = nil
+                decoding.remove(url.path)
+                endActivity(activity, error: "\(source.name): \(error)")
+            }
+        }
+    }
+
+    /// Stops one localizer; the last thing received stops the device.
+    func stopReceivingLocalizer(_ localizer: Localizer, on sourceID: UUID) {
+        guard var reception = vorReceptions[sourceID] else { return }
+        reception.localizers.removeAll { $0.id == localizer.id }
+        if reception.vors.isEmpty, reception.localizers.isEmpty {
+            stopReception(sourceID)
+            return
+        }
+        vorReceptions[sourceID] = reception
+        guard let receiver = decoders[reception.url.path] as? Receiver else { return }
+        let frequency = localizer.frequency
+        Task.detached { try? receiver.removeLocalizer(frequencyMhz: frequency) }
+    }
+
+    /// A frame received: kept with its localizer (the last 30 minutes).
+    func receive(_ observation: IlsObservation, on sourceID: UUID) {
+        guard let localizer = vorReceptions[sourceID]?.localizers
+            .first(where: { abs($0.frequency - observation.frequencyMhz) < 0.001 }) else { return }
+        let reading = LocalizerReading(observation)
+        var readings = localizerReadings[localizer.id] ?? []
+        readings.append(reading)
+        readings.removeAll { $0.time < reading.time - 1800 }
+        localizerReadings[localizer.id] = readings
+        if !shownLocalizers.contains(where: { $0.id == localizer.id }) { shownLocalizers.append(localizer) }
+    }
+}
+
+extension LocalizerReading {
+    init(_ observation: IlsObservation) {
+        let side: Side = switch observation.side {
+        case .left: .left
+        case .right: .right
+        case .onCourse: .onCourse
+        default: .unknown
+        }
+        self.init(time: observation.timestamp, window: 1, ddm: observation.ddm, side: side,
+                  valid: observation.valid, estimated: observation.ddmEstimated, ddmSpread: observation.ddmStd)
     }
 }

@@ -50,7 +50,14 @@ struct MapPane: View {
             onSelectRadar: { state.selectedRadar = state.selectedRadar == $0 ? nil : $0 },
             onSelectReceiver: { state.selectedReceiver = state.selectedReceiver == $0 ? nil : $0 },
             onSelectAirport: { state.toggleAirport($0) },
-            onSelectMark: { if $0 == AppState.searchedFixID { state.searchedFix = nil } },
+            onSelectMark: { id in
+                if id == AppState.searchedFixID { state.searchedFix = nil }
+                // "rwyLFBO/32L/3": a runway's designator.
+                let parts = id.split(separator: "/")
+                if id.hasPrefix("rwy"), parts.count == 3 {
+                    state.toggleLocalizer(airport: String(parts[0].dropFirst(3)), runway: String(parts[1]))
+                }
+            },
             onSelectNavaid: { state.selectNavaid(state.selectedNavaid == $0 ? nil : $0) },
             onSelectHistoryAirport: { state.selectHistoryAirport($0) },
             planLegs: planLegs,

@@ -56,6 +56,7 @@ enum VorReception {
             print(observation.json)
         }
 
+        func onLocalizer(observation: IlsObservation) { print(observation.json) }
         func onRetuned(centerMhz: Double, outsideMhz: [Double]) {}
         func onSampleRate(sampleRate: UInt32) {}
         func onFiles(paths: [String]) { paths.forEach { print("wrote \($0)") } }
