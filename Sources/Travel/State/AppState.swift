@@ -261,6 +261,8 @@ final class AppState {
                 layoutRequested.remove(icao)  // asked again later
                 return
             }
+            // Hidden again while it downloaded.
+            guard layoutRequested.contains(icao) else { return }
             airportLayouts[icao] = layout
             refreshLayoutMarks()
         }
@@ -338,6 +340,18 @@ final class AppState {
         } else {
             requestedFocus = MapFocus(id: UUID(), center: airport.position, extent: 4_000, frame: true, closest: 3_000)
         }
+    }
+
+    /// An airport's icon clicked: gone to, its layout shown; clicked
+    /// again, its layout hidden (kept for the airports of loaded plans).
+    func toggleAirport(_ airport: Airports.Entry) {
+        let icao = airport.icao
+        let planned = (flightPlans + planStatus.values.compactMap(\.plan))
+            .contains { $0.departure == icao || $0.destination == icao }
+        guard layoutRequested.contains(icao), !planned else { return goTo(airport) }
+        layoutRequested.remove(icao)
+        airportLayouts[icao] = nil
+        refreshLayoutMarks()
     }
 
     private func refreshLayoutMarks() {
