@@ -184,6 +184,48 @@ extension GlobeView.Coordinator {
         }
     }
 
+    // MARK: Receivers
+
+    func syncReceivers(_ receivers: [ReceiverMark], on map: MKMapView) {
+        let wanted = Dictionary(receivers.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let stale = receiverAnnotations.filter { wanted[$0.key].map { !$0.sameIcon(as: $0) } ?? true }
+        if !stale.isEmpty {
+            map.removeAnnotations(Array(stale.values))
+            for id in stale.keys { receiverAnnotations[id] = nil }
+        }
+        // The rest: only the statistics, shown on hover.
+        for (id, annotation) in receiverAnnotations {
+            guard let mark = wanted[id], mark != annotation.mark else { continue }
+            annotation.mark = mark
+            (map.view(for: annotation) as? ReceiverView)?.refresh()
+        }
+        let added = receivers.filter { receiverAnnotations[$0.id] == nil }.map(ReceiverAnnotation.init)
+        for annotation in added { receiverAnnotations[annotation.mark.id] = annotation }
+        if !added.isEmpty { map.addAnnotations(added) }
+    }
+
+    /// An antenna in a disc: green when receiving, grey while connecting.
+    static func receiverImage(connected: Bool) -> NSImage {
+        let size = NSSize(width: 22, height: 22)
+        let image = NSImage(size: size, flipped: false) { rect in
+            (connected ? NSColor.systemGreen : NSColor.systemGray).withAlphaComponent(0.9).setFill()
+            NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1)).fill()
+            NSColor.white.withAlphaComponent(0.9).setStroke()
+            let ring = NSBezierPath(ovalIn: rect.insetBy(dx: 1, dy: 1))
+            ring.lineWidth = 1
+            ring.stroke()
+            let configuration = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
+                .applying(.init(paletteColors: [.white]))
+            if let symbol = NSImage(systemSymbolName: "antenna.radiowaves.left.and.right", accessibilityDescription: nil)?
+                .withSymbolConfiguration(configuration) {
+                let origin = NSPoint(x: (rect.width - symbol.size.width) / 2, y: (rect.height - symbol.size.height) / 2)
+                symbol.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 1)
+            }
+            return true
+        }
+        return rasterized(image)
+    }
+
     // MARK: Radars
 
     func syncRadars(_ radars: [RadarMark], on map: MKMapView) {

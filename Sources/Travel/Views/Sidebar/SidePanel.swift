@@ -53,6 +53,20 @@ struct SourceList: View {
     @State private var draft: LiveSource?
     @AppStorage("sidebar.live.expanded") private var liveExpanded = true
     @AppStorage("sidebar.recordings.expanded") private var recordingsExpanded = true
+    /// The Beast groups folded, by name, separated by commas.
+    @AppStorage("sidebar.live.collapsedGroups") private var collapsedGroupsText = ""
+
+    private var collapsedGroups: Set<String> {
+        Set(collapsedGroupsText.split(separator: ",").map(String.init))
+    }
+
+    private func expandedBinding(_ group: BeastGroup) -> Binding<Bool> {
+        Binding(get: { !collapsedGroups.contains(group.rawValue) }, set: { expanded in
+            var groups = collapsedGroups
+            if expanded { groups.remove(group.rawValue) } else { groups.insert(group.rawValue) }
+            collapsedGroupsText = groups.sorted().joined(separator: ",")
+        })
+    }
 
     var body: some View {
         List(selection: $state.selection) {
@@ -70,11 +84,26 @@ struct SourceList: View {
                 }
             
                 if liveExpanded {
-                ForEach(state.shownLiveSources) { source in
+                let ungrouped = state.shownLiveSources.filter { BeastGroup(of: $0) == nil }
+                ForEach(ungrouped) { source in
                     LiveRow(state: state, source: source) { draft = source }
                         .tag(AppState.tag(source))
                 }
-                .onMove { state.moveLiveSources(from: $0, to: $1) }
+                .onMove { state.moveLiveSources(ungrouped, from: $0, to: $1) }
+                ForEach(BeastGroup.allCases) { group in
+                    let members = state.shownLiveSources.filter { BeastGroup(of: $0) == group }
+                    if !members.isEmpty {
+                        BeastGroupRow(state: state, group: group, members: members, expanded: expandedBinding(group))
+                        if !collapsedGroups.contains(group.rawValue) {
+                            ForEach(members) { source in
+                                LiveRow(state: state, source: source) { draft = source }
+                                    .tag(AppState.tag(source))
+                                    .padding(.leading, 12)
+                            }
+                            .onMove { state.moveLiveSources(members, from: $0, to: $1) }
+                        }
+                    }
+                }
                 if state.shownLiveSources.isEmpty {
                     Text("No live source")
                         .font(.callout)
@@ -318,6 +347,57 @@ struct RecordingCard: View {
         .contextMenu {
             Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(group.items.map(\.url)) }
             Button("Remove") { state.remove(group) }
+        }
+    }
+}
+
+/// The Beast receivers of one kind of address, listed together.
+enum BeastGroup: String, CaseIterable, Identifiable {
+    case tcp = "TCP"
+    case websocket = "WebSocket"
+    case udp = "UDP"
+
+    var id: String { rawValue }
+
+    init?(of source: LiveSource) {
+        guard source.service == .beast else { return nil }
+        let address = source.address.trimmingCharacters(in: .whitespaces)
+        if address.hasPrefix("ws://") || address.hasPrefix("wss://") {
+            self = .websocket
+        } else if address.hasPrefix("udp://") {
+            self = .udp
+        } else {
+            self = .tcp
+        }
+    }
+}
+
+/// A group's header: folds it, says how many receive, starts or stops them all.
+struct BeastGroupRow: View {
+    @Bindable var state: AppState
+    let group: BeastGroup
+    let members: [LiveSource]
+    @Binding var expanded: Bool
+
+    var body: some View {
+        let running = members.filter(state.isRunning)
+        let connected = members.filter { state.status(of: $0) == .connected }
+        SidebarHeader(title: group.rawValue, expanded: $expanded) {
+            Button {
+                if running.isEmpty { members.forEach(state.start) } else { running.forEach(state.stop) }
+            } label: {
+                Image(systemName: running.isEmpty ? "play.fill" : "stop.fill")
+            }
+            .buttonStyle(.borderless)
+            .help(running.isEmpty ? "Start every \(group.rawValue) receiver" : "Stop the \(group.rawValue) receivers")
+        }
+        .overlay(alignment: .trailing) {
+            Text(running.isEmpty ? "\(members.count)" : "\(connected.count)/\(members.count)")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+                .padding(.trailing, 34)
+                .allowsHitTesting(false)
         }
     }
 }

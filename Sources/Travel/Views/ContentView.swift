@@ -45,6 +45,17 @@ struct ContentView: View {
                     Spacer()
                     controls
                 }
+                // A receiver: what it hears.
+                if let receiver = state.selectedReceiverMark {
+                    HStack {
+                        Spacer()
+                        ReceiverCard(receiver: receiver, rates: state.receiverRates[receiver.serial] ?? [],
+                                     since: state.receiverSince[receiver.serial]) { state.selectedReceiver = nil }
+                            .frame(width: 300)
+                            .floatingPanel(corner: 14)
+                    }
+                    .transition(.opacity)
+                }
                 if let radar = state.selectedRadarMark {
                     HStack {
                         Spacer()
@@ -236,6 +247,9 @@ struct ContentView: View {
                 Toggle(isOn: $state.mapLayers.airports) {
                     Label { Text("Airports") } icon: { Image(nsImage: AirportSymbol.toolbarIcon) }
                 }
+                Toggle(isOn: $state.mapLayers.receivers) {
+                    Label("Receivers", systemImage: "antenna.radiowaves.left.and.right")
+                }
                 Toggle(isOn: $state.showsWind) {
                     Label("Wind", systemImage: "wind")
                 }
@@ -246,7 +260,7 @@ struct ContentView: View {
                 Image(systemName: "square.3.layers.3d")
             }
             .menuIndicator(.hidden)
-            .help("Layers of the map: navaids, airports, wind, aurora forecast")
+            .help("Layers of the map: navaids, airports, receivers, wind, aurora forecast")
 
             Menu {
                 Picker("Map style", selection: $style) {

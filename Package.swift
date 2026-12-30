@@ -48,11 +48,19 @@ let package = Package(
             sources: ["ThrustFFI.swift"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        // ADS-B over the network (Beast), decoded by rs1090 (ffi/src/adsb.rs).
+        .target(
+            name: "Adsb",
+            dependencies: ["TravelFFI"],
+            path: "Vendor/Adsb",
+            sources: ["Adsb.swift"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         // DuckDB's C API, from Homebrew: the cache of trip trajectories.
         .systemLibrary(name: "CDuckDB", path: "Sources/CDuckDB"),
         .executableTarget(
             name: "Travel",
-            dependencies: [.product(name: "libzstd", package: "zstd"), "Datalink", "ThrustFFI", "Uplink1030", "VoraciousFFI", "CDuckDB"],
+            dependencies: [.product(name: "libzstd", package: "zstd"), "Datalink", "ThrustFFI", "Uplink1030", "VoraciousFFI", "Adsb", "CDuckDB"],
             path: "Sources/Travel",
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [.unsafeFlags(["-L/opt/homebrew/lib"])]

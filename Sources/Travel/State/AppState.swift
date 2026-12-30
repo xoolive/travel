@@ -449,6 +449,70 @@ final class AppState {
     /// Registrations and type codes of aircraft.
     private(set) var database: AircraftDatabase
     @ObservationIgnored private var feeds: [UUID: LiveFeeding] = [:]
+    /// The sensors of running SeRo sources, where they stand.
+    private(set) var seroPositions: [UUID: [SeroFeed.Sensor]] = [:]
+    /// What each receiver heard in the last second, by serial; and its
+    /// messages per second over the last minutes (for its card).
+    private(set) var receiverStatistics: [UInt64: ReceiverMark.Statistics] = [:]
+    private(set) var receiverRates: [UInt64: [Int]] = [:]
+    /// When each receiver began to be heard, by serial.
+    private(set) var receiverSince: [UInt64: Date] = [:]
+    /// The receiver whose card is open (`ReceiverMark.id`).
+    var selectedReceiver: String?
+    var selectedReceiverMark: ReceiverMark? {
+        selectedReceiver.flatMap { id in receiverMarks.first { $0.id == id } }
+    }
+    @ObservationIgnored private var beastSerials: [String: UInt64] = [:]
+
+    /// jet1090's serial of an address (cached: a hash).
+    private func serial(of address: String) -> UInt64 {
+        let address = address.trimmingCharacters(in: .whitespaces)
+        if let serial = beastSerials[address] { return serial }
+        let serial = BeastFeed.serial(of: address)
+        beastSerials[address] = serial
+        return serial
+    }
+
+    fileprivate func receive(statistics: [UInt64: ReceiverMark.Statistics]) {
+        let serials = Set(receiverStatistics.keys).union(statistics.keys)
+        for serial in serials {
+            var rates = receiverRates[serial] ?? []
+            rates.append(statistics[serial]?.messages ?? 0)
+            if rates.count > 300 { rates.removeFirst(rates.count - 300) }
+            receiverRates[serial] = rates
+            if statistics[serial] != nil, receiverSince[serial] == nil { receiverSince[serial] = Date() }
+        }
+        receiverStatistics = statistics
+    }
+
+    /// The active receivers (Beast, SeRo sensors) with a known position.
+    var receiverMarks: [ReceiverMark] {
+        liveSources.flatMap { source -> [ReceiverMark] in
+            let status = liveStatus[source.id]
+            guard status != nil, status != .off else { return [] }
+            let connected = status == .connected
+            switch source.service {
+            case .beast:
+                guard let position = source.receiverPosition else { return [] }
+                let serial = serial(of: source.address)
+                let kind = BeastGroup(of: source).map { "Beast · \($0.rawValue)" } ?? "Beast"
+                return [ReceiverMark(id: source.id.uuidString, name: source.name, position: position, connected: connected,
+                                     kind: kind, address: source.address, altitude: source.altitude,
+                                     serial: serial, statistics: receiverStatistics[serial])]
+            case .sero:
+                return (seroPositions[source.id] ?? []).map {
+                    ReceiverMark(id: "\(source.id.uuidString)/\($0.name)", name: $0.name, position: $0.position, connected: connected,
+                                 kind: "SeRo sensor", address: String($0.serial), serial: $0.serial,
+                                 statistics: receiverStatistics[$0.serial])
+                }
+            default:
+                return []
+            }
+        }
+    }
+
+    /// Every Beast receiver's decoder, made with the first one.
+    @ObservationIgnored private var beastHub: BeastHubClient?
     @ObservationIgnored private var ticker: Task<Void, Never>?
     @ObservationIgnored private var loading: Task<Void, Never>?
 
@@ -647,12 +711,15 @@ final class AppState {
     struct MapLayers: Equatable {
         var navaids = false
         var airports = true
+        var receivers = UserDefaults.standard.object(forKey: "map.receivers") as? Bool ?? true
     }
 
     var mapLayers = MapLayers() {
         didSet {
             if mapLayers.navaids { loadNavaids() } else { selectedNavaid = nil }
             if mapLayers.airports { loadResolverAirports() }
+            UserDefaults.standard.set(mapLayers.receivers, forKey: "map.receivers")
+            if !mapLayers.receivers { selectedReceiver = nil }
         }
     }
 
@@ -2207,10 +2274,41 @@ final class AppState {
             let flightradar24 = Flightradar24Feed(source: source, onStatus: onStatus, onBatch: onBatch)
             flightradar24.targets = flightradar24Targets()
             feed = flightradar24
+        case .sero:
+            feed = SeroFeed(hub: beastHubClient(), source: source, onStatus: onStatus) { [weak self] sensors in
+                Task { @MainActor in
+                    guard let self, self.feeds[id] != nil else { return }
+                    self.seroPositions[id] = sensors
+                }
+            }
+        case .beast:
+            feed = BeastFeed(hub: beastHubClient(), source: source,
+                             reference: source.receiverPosition ?? myPosition, onStatus: onStatus)
         case nil:
             feed = LiveFeed(source: source, onStatus: onStatus, onBatch: onBatch)
         }
         run(feed, for: source)
+    }
+
+    /// The Beast receivers' decoder; its batches merged while one runs.
+    private func beastHubClient() -> BeastHubClient {
+        if let beastHub { return beastHub }
+        let hub = BeastHubClient { [weak self] batch in
+            Task { @MainActor in
+                guard let self, self.liveSources.contains(where: { [.beast, .sero].contains($0.service) && self.isRunning($0) }) else { return }
+                let live = self.liveDataset
+                live.merge(batch)
+                if self.dataset === live {
+                    self.revision = live.revision
+                    if live.start.isFinite { self.rangeStart = live.start }
+                }
+            }
+        }
+        hub.onStatistics = { [weak self] statistics in
+            Task { @MainActor in self?.receive(statistics: statistics) }
+        }
+        beastHub = hub
+        return hub
     }
 
     /// A feed started for a source: its status shown, the live view too.
@@ -2250,6 +2348,7 @@ final class AppState {
     func stop(_ source: LiveSource) {
         feeds[source.id]?.stop()
         feeds[source.id] = nil
+        seroPositions[source.id] = nil
         liveStatus[source.id] = nil
         datalinkReceptions[source.id] = nil
     }
@@ -2279,6 +2378,18 @@ final class AppState {
         shown.move(fromOffsets: offsets, toOffset: destination)
         let ids = Set(shown.map(\.id))
         liveSources = shown + liveSources.filter { !ids.contains($0.id) }
+        persistLiveSources()
+    }
+
+    /// Reorders some of the sources (one group of the sidebar) among
+    /// themselves: the others stay where they are.
+    func moveLiveSources(_ subset: [LiveSource], from offsets: IndexSet, to destination: Int) {
+        var moved = subset
+        moved.move(fromOffsets: offsets, toOffset: destination)
+        let ids = Set(subset.map(\.id))
+        let slots = liveSources.indices.filter { ids.contains(liveSources[$0].id) }
+        guard slots.count == moved.count else { return }
+        for (slot, source) in zip(slots, moved) { liveSources[slot] = source }
         persistLiveSources()
     }
 

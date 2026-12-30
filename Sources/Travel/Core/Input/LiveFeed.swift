@@ -44,6 +44,22 @@ struct LiveSource: Identifiable, Codable, Hashable {
     var service: Service?
     /// A receiver's settings; nil for the defaults.
     var sdr: SdrSettings?
+    /// SeRo Systems: the sensors streamed (their aliases).
+    var sensors: [String]?
+    /// A Beast receiver's airport (its code): its positions decoded around
+    /// it, unless `latitude` and `longitude` say where it stands; neither:
+    /// around the Mac.
+    var position: String?
+    var latitude: Double?
+    var longitude: Double?
+    /// Metres above the ellipsoid, for later (multilateration).
+    var altitude: Double?
+
+    /// Where a Beast receiver stands: its coordinates, else its airport.
+    var receiverPosition: LatLon? {
+        if let latitude, let longitude { return LatLon(latitude: latitude, longitude: longitude) }
+        return BeastFeed.position(position)
+    }
 
     /// Airframes.io: keep only messages within this many kilometres of the
     /// aircraft followed (the user's, else the selected one, else the Mac);
@@ -69,6 +85,12 @@ struct LiveSource: Identifiable, Codable, Hashable {
         /// the selected aircraft; the account from fr24's configuration or
         /// the keychain.
         case flightradar24
+        /// A receiver of ADS-B in Beast format (`address`: ws://, tcp:// or
+        /// udp://), decoded here by rs1090 with every other one (BeastHubClient).
+        case beast
+        /// SeRo Systems' sensors (`sensors`), decoded with the Beast
+        /// receivers; the token in the keychain.
+        case sero
     }
 
     var isDevice: Bool { device != nil }
@@ -107,12 +129,17 @@ struct SdrSettings: Codable, Hashable {
 }
 
 extension LiveSource {
-    /// Parses redis://host:port/channel1,channel2, or
+    /// Parses redis://host:port/channel1,channel2, a Beast address
+    /// (ws://, tcp://, udp://), or
     /// airframes://?radius=<km>&record=off|kept|everything (the Airframes.io
     /// websocket, with the token from the keychain).
     init?(url text: String) {
         if text.hasPrefix("fr24:") || text.hasPrefix("flightradar24:") {
             self.init(name: "Flightradar24", address: "flightradar24.com", channels: "", service: .flightradar24)
+            return
+        }
+        if ["ws://", "wss://", "tcp://", "udp://"].contains(where: text.hasPrefix) {
+            self.init(name: "Beast", address: text, channels: "", service: .beast)
             return
         }
         if text.hasPrefix("airframes:") {

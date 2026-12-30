@@ -100,3 +100,115 @@ final class RadarView: MKAnnotationView {
         layer?.add(animation, forKey: "blink")
     }
 }
+
+/// An active receiver (Beast, SeRo sensor) where it stands.
+struct ReceiverMark: Equatable, Sendable {
+    struct Statistics: Equatable, Sendable {
+        var messages: Int
+        var aircraft: Int
+    }
+
+    var id: String
+    var name: String
+    var position: LatLon
+    var connected: Bool
+    /// "Beast · WebSocket", "SeRo sensor"…
+    var kind: String = ""
+    var address: String = ""
+    var altitude: Double?
+    var serial: UInt64 = 0
+    var statistics: Statistics?
+
+    /// Changes that redraw the icon (not the statistics).
+    func sameIcon(as other: ReceiverMark) -> Bool {
+        id == other.id && position == other.position && connected == other.connected && name == other.name
+    }
+}
+
+final class ReceiverAnnotation: NSObject, MKAnnotation {
+    var mark: ReceiverMark
+    var coordinate: CLLocationCoordinate2D {
+        CLLocationCoordinate2D(latitude: mark.position.latitude, longitude: mark.position.longitude)
+    }
+    var title: String? { mark.name }
+
+    init(_ mark: ReceiverMark) { self.mark = mark }
+}
+
+/// A receiver's icon, with a small card while the pointer is on it: its
+/// name, its aircraft, its messages per second.
+final class ReceiverView: MKAnnotationView {
+    private var area: NSTrackingArea?
+    private let card = NSVisualEffectView()
+    private let label = NSTextField(labelWithString: "")
+    private var hovered = false
+
+    override init(annotation: MKAnnotation?, reuseIdentifier: String?) {
+        super.init(annotation: annotation, reuseIdentifier: reuseIdentifier)
+        wantsLayer = true
+        layer?.masksToBounds = false
+        card.material = .hudWindow
+        card.blendingMode = .withinWindow
+        card.state = .active
+        card.wantsLayer = true
+        card.layer?.cornerRadius = 8
+        card.layer?.masksToBounds = true
+        card.layer?.borderWidth = 1
+        card.layer?.borderColor = NSColor.white.withAlphaComponent(0.12).cgColor
+        label.maximumNumberOfLines = 3
+        card.addSubview(label)
+        card.isHidden = true
+        addSubview(card)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let area { removeTrackingArea(area) }
+        let area = NSTrackingArea(rect: bounds, options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self)
+        addTrackingArea(area)
+        self.area = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        refresh()
+        card.isHidden = false
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        card.isHidden = true
+    }
+
+    /// The card's text again (every second, with the statistics).
+    func refresh() {
+        guard hovered, let mark = (annotation as? ReceiverAnnotation)?.mark else { return }
+        let text = NSMutableAttributedString(string: mark.name, attributes: [
+            .font: NSFont.systemFont(ofSize: 13, weight: .semibold), .foregroundColor: NSColor.white,
+        ])
+        let detail: String
+        if let statistics = mark.statistics {
+            detail = "\n\(statistics.aircraft) aircraft · \(statistics.messages) msg/s"
+        } else {
+            detail = mark.connected ? "\nNothing heard yet" : "\nConnecting…"
+        }
+        text.append(NSAttributedString(string: detail, attributes: [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .regular),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.75),
+        ]))
+        label.attributedStringValue = text
+        let size = label.fittingSize
+        label.frame = NSRect(x: 8, y: 5, width: size.width, height: size.height)
+        let cardSize = NSSize(width: size.width + 16, height: size.height + 10)
+        card.frame = NSRect(x: (bounds.width - cardSize.width) / 2, y: bounds.height + 4,
+                            width: cardSize.width, height: cardSize.height)
+    }
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // The card does not catch the pointer: only the icon does.
+        let view = super.hitTest(point)
+        return view === card || view === label ? nil : view
+    }
+}

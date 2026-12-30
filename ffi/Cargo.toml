@@ -24,6 +24,13 @@ uplink1030-ffi = { git = "https://github.com/xoolive/uplink1030", rev = "4ca5af6
 # AIRAC data (EUROCONTROL, China) and flight plan routes
 thrust-ffi = { git = "https://github.com/xoolive/thrust", tag = "v0.5.0" }
 uniffi = { version = "0.33", features = ["cli"] }
+# ADS-B over the network (Beast: WebSocket, TCP, UDP), decoded as jet1090 does
+rs1090 = { git = "https://github.com/xoolive/jet1090", rev = "23331d5ea3c20efb448bf52eefc587524f03d65d", default-features = false, features = ["bds-infer", "sero"] }
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+serde_json = "1"
+thiserror = "2"
+# Both TLS providers come with the dependencies: one chosen for SeRo (adsb.rs).
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 
 [profile.release]
 lto = true

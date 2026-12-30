@@ -38,6 +38,7 @@ struct GlobeView: NSViewRepresentable {
     var track: [TrackSegment]
     var marks: [TrackMark] = []
     var radars: [RadarMark] = []
+    var receivers: [ReceiverMark] = []
     /// Aircraft drawn in the highlight colour.
     var highlighted: Set<String> = []
     /// The user's own aircraft: its card stays shown.
@@ -89,6 +90,7 @@ struct GlobeView: NSViewRepresentable {
     var onSelect: (String) -> Void
     var onHoverRadar: ([String]) -> Void = { _ in }
     var onSelectRadar: (String) -> Void = { _ in }
+    var onSelectReceiver: (String) -> Void = { _ in }
     /// A mark clicked (the fix looked up, to take it away).
     var onSelectMark: (String) -> Void = { _ in }
     var onSelectNavaid: (String) -> Void = { _ in }
@@ -130,6 +132,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.onSelect = onSelect
         coordinator.onHoverRadar = onHoverRadar
         coordinator.onSelectRadar = onSelectRadar
+        coordinator.onSelectReceiver = onSelectReceiver
         coordinator.onSelectNavaid = onSelectNavaid
         coordinator.onSelectMark = onSelectMark
         coordinator.onSelectHistoryAirport = onSelectHistoryAirport
@@ -169,6 +172,7 @@ struct GlobeView: NSViewRepresentable {
         coordinator.syncPlans(plans, replaced: replacedPlans, unresolved: unresolvedPlans, on: map)
         coordinator.syncIntent(intent, on: map)
         coordinator.syncRadars(radars, on: map)
+        coordinator.syncReceivers(receivers, on: map)
         coordinator.syncMine(mineID, route: route, note: mineNote, centerline: centerline, on: map)
         coordinator.syncAurora(aurora, on: map)
         coordinator.syncWind(wind, opacity: windOpacity, on: map)
@@ -192,6 +196,7 @@ struct GlobeView: NSViewRepresentable {
         var onSelect: (String) -> Void = { _ in }
         var onHoverRadar: ([String]) -> Void = { _ in }
         var onSelectRadar: (String) -> Void = { _ in }
+        var onSelectReceiver: (String) -> Void = { _ in }
         var style: GlobeStyle?
 
         var annotations: [String: TargetAnnotation] = [:]
@@ -279,6 +284,7 @@ struct GlobeView: NSViewRepresentable {
         }
 
         var radarAnnotations: [String: RadarAnnotation] = [:]
+        var receiverAnnotations: [String: ReceiverAnnotation] = [:]
         var navaids: [Navaid] = []
         var navaidAnnotations: [String: NavaidAnnotation] = [:]
         var navaidLabels = false
@@ -412,6 +418,14 @@ struct GlobeView: NSViewRepresentable {
         // MARK: MKMapViewDelegate
 
         func mapView(_ mapView: MKMapView, viewFor annotation: MKAnnotation) -> MKAnnotationView? {
+            if let receiver = annotation as? ReceiverAnnotation {
+                let view = ReceiverView(annotation: receiver, reuseIdentifier: nil)
+                view.image = Self.receiverImage(connected: receiver.mark.connected)
+                view.displayPriority = .required
+                view.zPriority = .min
+                view.collisionMode = .circle
+                return view
+            }
             if let radar = annotation as? RadarAnnotation {
                 let view = RadarView(annotation: radar, reuseIdentifier: nil)
                 let image = Self.radarImage(radar.mark.label, selected: radar.mark.selected)
@@ -611,6 +625,11 @@ struct GlobeView: NSViewRepresentable {
             if let mark = view.annotation as? MarkAnnotation {
                 mapView.deselectAnnotation(mark, animated: false)
                 onSelectMark(mark.mark.id)
+                return
+            }
+            if let receiver = view.annotation as? ReceiverAnnotation {
+                mapView.deselectAnnotation(receiver, animated: false)
+                onSelectReceiver(receiver.mark.id)
                 return
             }
             if let radar = view.annotation as? RadarAnnotation {

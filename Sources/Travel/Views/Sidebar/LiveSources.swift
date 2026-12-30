@@ -1,3 +1,4 @@
+import Adsb
 import SwiftUI
 
 /// One live source: status, and a button to start or stop it.
@@ -158,6 +159,11 @@ struct LiveRow: View {
 
     private var help: String {
         if source.service == .airframes { return "Airframes.io websocket, decoded by datalink · token in the keychain" }
+        if source.service == .sero { return "SeRo Systems · " + (source.sensors ?? []).joined(separator: ", ") }
+        if source.service == .beast {
+            let place = source.latitude != nil ? source.receiverPosition.map(CoordinatesText.format) : source.position
+            return "Beast \(source.address)" + (place.map { " · \($0)" } ?? "")
+        }
         if source.service == .flightradar24 { return "Flightradar24 live feed, every 10 s around your flights and the selected aircraft" }
         guard let device = source.device else { return "Redis \(source.address) · \(source.channels)" }
         let plugged = state.receiver(for: source)
@@ -215,13 +221,15 @@ struct LiveSourceEditor: View {
     enum Mode: String, CaseIterable, Identifiable {
         case receiver = "Receiver"
         case redis = "Redis"
+        case beast = "Beast"
+        case sero = "SeRo"
         case airframes = "Airframes.io"
         case flightradar24 = "Flightradar24"
 
         var id: String { rawValue }
 
         /// What can be added: receivers are listed as they are plugged in.
-        static let addable: [Mode] = [.redis, .airframes, .flightradar24]
+        static let addable: [Mode] = [.redis, .beast, .sero, .airframes, .flightradar24]
     }
 
     @Bindable var state: AppState
@@ -235,6 +243,14 @@ struct LiveSourceEditor: View {
     @State private var email = ""
     @State private var password = ""
     @State private var hasAccount = Flightradar24Feed.hasCredentials
+    enum PlacedBy { case airport, coordinates }
+    /// How a Beast receiver's position is given.
+    @State private var placedBy = PlacedBy.airport
+    @State private var seroToken = ""
+    @State private var hasSeroToken = Keychain.read(SeroFeed.tokenAccount)?.isEmpty == false
+    @State private var seroSensors: [SeroSensor] = []
+    @State private var seroLoading = false
+    @State private var seroError: String?
     @Environment(\.dismiss) private var dismiss
 
     init(state: AppState, source: LiveSource, isNew: Bool, onSave: @escaping (LiveSource) -> Void) {
@@ -245,7 +261,15 @@ struct LiveSourceEditor: View {
         _source = State(initialValue: source)
         self.isNew = isNew
         self.onSave = onSave
-        _mode = State(initialValue: source.service == .airframes ? .airframes
+        _placedBy = State(initialValue: source.latitude != nil || CoordinatesText.parse(source.position ?? "") != nil ? .coordinates : .airport)
+        if source.latitude == nil, let old = CoordinatesText.parse(source.position ?? "") {
+            // Written "43.63, 1.37" before: now in their fields.
+            source.latitude = old.latitude
+            source.longitude = old.longitude
+            source.position = nil
+            _source = State(initialValue: source)
+        }
+        _mode = State(initialValue: source.service == .beast ? .beast : source.service == .sero ? .sero : source.service == .airframes ? .airframes
             : source.service == .flightradar24 ? .flightradar24 : source.isDevice ? .receiver : .redis)
     }
 
@@ -259,6 +283,12 @@ struct LiveSourceEditor: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
+                // Redis's address is no Beast receiver's: given back when Redis is picked again.
+                .onChange(of: mode) { _, mode in
+                    let redis = LiveSource.template.address
+                    if mode == .beast, source.address == redis { source.address = "" }
+                    if mode == .redis, source.address.isEmpty { source.address = redis }
+                }
             }
 
             switch mode {
@@ -294,6 +324,56 @@ struct LiveSourceEditor: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            case .beast:
+                Form {
+                    TextField("Name", text: $source.name, prompt: Text("Beast"))
+                    TextField("Address", text: $source.address, prompt: Text("tcp://host:30005"))
+                    Picker("Position", selection: $placedBy) {
+                        Text("Airport").tag(PlacedBy.airport)
+                        Text("Coordinates").tag(PlacedBy.coordinates)
+                    }
+                    .pickerStyle(.segmented)
+                    if placedBy == .airport {
+                        TextField("Airport", text: Binding(get: { source.position ?? "" }, set: { source.position = $0 }),
+                                  prompt: Text("LFBO"))
+                    } else {
+                        TextField("Latitude", value: $source.latitude, format: .number, prompt: Text("43.6293"))
+                        TextField("Longitude", value: $source.longitude, format: .number, prompt: Text("1.3678"))
+                        TextField("Altitude (m)", value: $source.altitude, format: .number, prompt: Text("Optional"))
+                    }
+                }
+                Text("ws://, tcp:// or udp://")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            case .sero:
+                Form {
+                    TextField("Name", text: $source.name, prompt: Text("SeRo"))
+                    SecureField("Token", text: $seroToken, prompt: Text(hasSeroToken ? "Saved in the keychain" : "SeRo Systems API token"))
+                }
+                HStack {
+                    Button("Load Sensors", action: loadSeroSensors)
+                        .disabled(seroLoading || (seroToken.isEmpty && !hasSeroToken))
+                    if seroLoading { ProgressView().controlSize(.small) }
+                    if let seroError { Text(seroError).font(.caption).foregroundStyle(.red).lineLimit(2) }
+                }
+                if !seroSensors.isEmpty {
+                    List(seroSensors, id: \.serial) { sensor in
+                        Toggle(isOn: Binding(
+                            get: { source.sensors?.contains(sensor.alias) ?? false },
+                            set: { on in
+                                var chosen = Set(source.sensors ?? [])
+                                if on { chosen.insert(sensor.alias) } else { chosen.remove(sensor.alias) }
+                                source.sensors = seroSensors.map(\.alias).filter(chosen.contains)
+                            })) {
+                            HStack {
+                                Text(sensor.alias.isEmpty ? String(sensor.serial) : sensor.alias)
+                                Spacer()
+                                Text(Self.lastSeen(sensor.lastSeen)).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                    .frame(height: min(240, CGFloat(seroSensors.count) * 28 + 12))
+                }
             case .redis:
                 Form {
                     TextField("Name", text: $source.name, prompt: Text("Redis"))
@@ -316,15 +396,57 @@ struct LiveSourceEditor: View {
         }
         .padding(20)
         .frame(width: 400)
+        // A SeRo source's sensors listed again, to change the choice.
+        .task(id: mode) {
+            if mode == .sero, hasSeroToken, seroSensors.isEmpty { loadSeroSensors() }
+        }
     }
 
     private var canSave: Bool {
         switch mode {
         case .receiver: true
         case .redis: !source.address.trimmingCharacters(in: .whitespaces).isEmpty
+        case .beast: ["ws://", "wss://", "tcp://", "udp://"].contains(where: source.address.trimmingCharacters(in: .whitespaces).hasPrefix)
+            && (placedBy == .airport
+                ? source.position?.trimmingCharacters(in: .whitespaces).isEmpty ?? true || BeastFeed.position(source.position) != nil
+                : (source.latitude == nil) == (source.longitude == nil)
+                    && (source.latitude.map { abs($0) <= 90 } ?? true) && (source.longitude.map { abs($0) <= 180 } ?? true))
         case .airframes: true
         case .flightradar24: true
+        case .sero: !(source.sensors ?? []).isEmpty && (hasSeroToken || !seroToken.isEmpty)
         }
+    }
+
+    /// The token typed, else the saved one.
+    private var currentSeroToken: String {
+        let typed = SeroFeed.cleaned(seroToken)
+        return typed.isEmpty ? Keychain.read(SeroFeed.tokenAccount) ?? "" : typed
+    }
+
+    private func loadSeroSensors() {
+        let token = currentSeroToken
+        seroLoading = true
+        seroError = nil
+        Task {
+            let result = await Task.detached { Result { try SeroFeed.sensors(token: token) } }.value
+            seroLoading = false
+            switch result {
+            case let .success(sensors):
+                seroSensors = sensors
+                // A token that works is kept, even before the source is added.
+                let typed = SeroFeed.cleaned(seroToken)
+                if !typed.isEmpty, Keychain.write(typed, for: SeroFeed.tokenAccount) { hasSeroToken = true }
+                if sensors.isEmpty { seroError = "No sensor for this token" }
+            case let .failure(error):
+                seroError = "\(error)"
+            }
+        }
+    }
+
+    private static func lastSeen(_ milliseconds: UInt64) -> String {
+        guard milliseconds > 0 else { return "never" }
+        let date = Date(timeIntervalSince1970: Double(milliseconds) / 1000)
+        return RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date())
     }
 
     private func save() {
@@ -338,6 +460,21 @@ struct LiveSourceEditor: View {
             saved.service = nil
             saved.address = saved.address.trimmingCharacters(in: .whitespaces)
             if saved.name.isEmpty { saved.name = "Redis" }
+        case .beast:
+            saved.device = nil
+            saved.service = .beast
+            saved.address = saved.address.trimmingCharacters(in: .whitespaces)
+            if placedBy == .airport {
+                let position = saved.position?.trimmingCharacters(in: .whitespaces).uppercased()
+                saved.position = position?.isEmpty == false ? position : nil
+                saved.latitude = nil
+                saved.longitude = nil
+                saved.altitude = nil
+            } else {
+                saved.position = nil
+            }
+            saved.channels = ""
+            if saved.name.isEmpty { saved.name = "Beast" }
         case .airframes:
             saved.device = nil
             saved.service = .airframes
@@ -346,6 +483,14 @@ struct LiveSourceEditor: View {
             if saved.name.isEmpty { saved.name = "Airframes.io" }
             let typed = token.trimmingCharacters(in: .whitespacesAndNewlines)
             if !typed.isEmpty { Keychain.write(typed, for: AirframesFeed.tokenAccount) }
+        case .sero:
+            saved.device = nil
+            saved.service = .sero
+            saved.address = "secureadsb.com"
+            saved.channels = ""
+            if saved.name.isEmpty { saved.name = "SeRo" }
+            let typed = SeroFeed.cleaned(seroToken)
+            if !typed.isEmpty { Keychain.write(typed, for: SeroFeed.tokenAccount) }
         case .flightradar24:
             saved.device = nil
             saved.service = .flightradar24

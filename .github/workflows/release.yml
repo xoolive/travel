@@ -40,8 +40,8 @@ jobs:
         with:
           workspaces: ffi
 
-      - name: Install DuckDB (trip trajectories cache)
-        run: brew install duckdb
+      - name: Install DuckDB (trip trajectories cache) and protoc (SeRo)
+        run: brew install duckdb protobuf
 
       - name: Build the Rust libraries
         run: scripts/build-ffi.sh
