@@ -3,32 +3,13 @@
 version = 4
 
 [[package]]
-name = "aaudio"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "746e7ba6563301e3b2efeba053433c66969f343cd85b3167aa4e6ec7990688a8"
-dependencies = [
- "aaudio-sys",
- "libc",
-]
-
-[[package]]
-name = "aaudio-sys"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c073abf866886bf14e3b76d736af5e96498c39ba2f9af21b68908e30463a4596"
-dependencies = [
- "libc",
-]
-
-[[package]]
 name = "acars"
 version = "0.4.0"
 source = "git+https://github.com/xoolive/datalink?tag=v0.4.0#61b1a7f1fcbfe1ecd8daf586fc956d621075f9c2"
 dependencies = [
  "base64 0.23.1",
  "deku 0.20.3",
- "desperado",
+ "desperado 0.6.0",
  "flate2",
  "hex",
  "num-complex",
@@ -973,7 +954,7 @@ source = "git+https://github.com/xoolive/datalink?tag=v0.4.0#61b1a7f1fcbfe1ecd8d
 dependencies = [
  "acars",
  "chrono",
- "desperado",
+ "desperado 0.6.0",
  "hex",
  "num-complex",
  "serde",
@@ -987,7 +968,7 @@ source = "git+https://github.com/xoolive/datalink?tag=v0.4.0#61b1a7f1fcbfe1ecd8d
 dependencies = [
  "acars",
  "datalink",
- "desperado",
+ "desperado 0.6.0",
  "futures",
  "hex",
  "serde",
@@ -1062,7 +1043,28 @@ checksum = "9e9de72ce2ad1f90dc62fa25f0f430ef85eb4b0d8fa0be4f30373bc40a21d28e"
 [[package]]
 name = "desperado"
 version = "0.6.0"
-source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6083afcf521a1a181cf477c58e9f0aac50da1981e7ada248705cde5f983ae603"
+dependencies = [
+ "async-compression",
+ "biquad",
+ "dirs 7.0.0",
+ "futures",
+ "hound",
+ "num-complex",
+ "rs-rtl 0.6.0",
+ "rs-spy 0.6.0",
+ "rustfft",
+ "serde",
+ "tokio",
+ "tracing",
+ "zstd",
+]
+
+[[package]]
+name = "desperado"
+version = "0.7.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.7.0#6e10ddd634f6855e569fee25d4483940970effd2"
 dependencies = [
  "async-compression",
  "biquad",
@@ -1071,8 +1073,8 @@ dependencies = [
  "hound",
  "num-complex",
  "rs-hackrf",
- "rs-rtl",
- "rs-spy",
+ "rs-rtl 0.7.0",
+ "rs-spy 0.7.0",
  "rustfft",
  "serde",
  "tokio",
@@ -1885,7 +1887,7 @@ dependencies = [
  "android_system_properties",
  "cfg-if",
  "jni-macros",
- "jni-sys",
+ "jni-sys 0.4.1",
  "log",
  "simd_cesu8",
  "thiserror 2.0.21",
@@ -1903,6 +1905,15 @@ dependencies = [
  "rustc_version",
  "simd_cesu8",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "jni-sys"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "41a652e1f9b6e0275df1f15b32661cf0d4b78d4d87ddec5e0c3c20f097433258"
+dependencies = [
+ "jni-sys 0.4.1",
 ]
 
 [[package]]
@@ -2094,6 +2105,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1d87ecb2933e8aeadb3e3a02b828fed80a7528047e68b4f424523a0981a3a084"
 
 [[package]]
+name = "ndk"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c3f42e7bbe13d351b6bead8286a43aac9534b82bd3cc43e47037f012ebfd62d4"
+dependencies = [
+ "bitflags",
+ "jni-sys 0.3.1",
+ "log",
+ "ndk-sys",
+ "num_enum",
+ "thiserror 1.0.69",
+]
+
+[[package]]
+name = "ndk-sys"
+version = "0.6.0+11769913"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee6cda3051665f1fb8d9e08fc35c96d5a244fb1be711a03b71118828afc9a873"
+dependencies = [
+ "jni-sys 0.3.1",
+]
+
+[[package]]
 name = "nix"
 version = "0.32.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2176,6 +2210,28 @@ checksum = "071dfc062690e90b734c0b2273ce72ad0ffa95f0c74596bc250dcfd960262841"
 dependencies = [
  "autocfg",
  "libm",
+]
+
+[[package]]
+name = "num_enum"
+version = "0.7.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3366ff2f9d8e9a371fafcbf03e1b747312f1f0cbdb188bfab2dd17e97f825a24"
+dependencies = [
+ "num_enum_derive",
+ "rustversion",
+]
+
+[[package]]
+name = "num_enum_derive"
+version = "0.7.7"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b91242475ccaa0ffebbaf838d3d463cb942504f3300d4db21288b8b9adefea68"
+dependencies = [
+ "proc-macro-crate",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -2813,8 +2869,8 @@ dependencies = [
 
 [[package]]
 name = "rs-hackrf"
-version = "0.6.0"
-source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
+version = "0.7.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.7.0#6e10ddd634f6855e569fee25d4483940970effd2"
 dependencies = [
  "nusb",
  "thiserror 2.0.21",
@@ -2824,7 +2880,18 @@ dependencies = [
 [[package]]
 name = "rs-rtl"
 version = "0.6.0"
-source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ce58f0e8b63d70c30157ccb33172b0fd0783e19bde2300f3da048d195ed25945"
+dependencies = [
+ "nusb",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "rs-rtl"
+version = "0.7.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.7.0#6e10ddd634f6855e569fee25d4483940970effd2"
 dependencies = [
  "nusb",
  "thiserror 2.0.21",
@@ -2834,7 +2901,19 @@ dependencies = [
 [[package]]
 name = "rs-spy"
 version = "0.6.0"
-source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "643f96ff7c09c3154f5051cef0867e9ebf5e3763d8ace68d5029b7ef0c67c140"
+dependencies = [
+ "num-complex",
+ "nusb",
+ "thiserror 2.0.21",
+ "tracing",
+]
+
+[[package]]
+name = "rs-spy"
+version = "0.7.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.7.0#6e10ddd634f6855e569fee25d4483940970effd2"
 dependencies = [
  "num-complex",
  "nusb",
@@ -2845,7 +2924,7 @@ dependencies = [
 [[package]]
 name = "rs1030"
 version = "0.1.0"
-source = "git+https://github.com/xoolive/uplink1030?rev=4ca5af6964eddbb07b31a40b020ce089c85c557e#4ca5af6964eddbb07b31a40b020ce089c85c557e"
+source = "git+https://github.com/xoolive/uplink1030?rev=f53b7c82b453dfd43f114b2b2adf20f1e2845150#f53b7c82b453dfd43f114b2b2adf20f1e2845150"
 dependencies = [
  "deku 0.20.3",
  "num-complex",
@@ -3493,15 +3572,15 @@ dependencies = [
 
 [[package]]
 name = "tinyaudio"
-version = "0.1.4"
+version = "2.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e8b59cde73403a2450eb6143476c8d601df05cde05d7186660b63d783a2978c9"
+checksum = "db2bb6a423a786a941cbc5a6544693727d832ec2c088d7da097a9d3bcf0431b5"
 dependencies = [
- "aaudio",
  "alsa-sys",
  "core-foundation-sys",
  "coreaudio-sys",
  "js-sys",
+ "ndk",
  "wasm-bindgen",
  "wasm-bindgen-futures",
  "web-sys",
@@ -4056,9 +4135,9 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 [[package]]
 name = "uplink1030-ffi"
 version = "0.1.0"
-source = "git+https://github.com/xoolive/uplink1030?rev=4ca5af6964eddbb07b31a40b020ce089c85c557e#4ca5af6964eddbb07b31a40b020ce089c85c557e"
+source = "git+https://github.com/xoolive/uplink1030?rev=f53b7c82b453dfd43f114b2b2adf20f1e2845150#f53b7c82b453dfd43f114b2b2adf20f1e2845150"
 dependencies = [
- "desperado",
+ "desperado 0.7.0",
  "futures",
  "num-complex",
  "rs1030",
@@ -4120,15 +4199,15 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "voracious"
-version = "0.6.0"
-source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
+version = "0.7.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.7.0#6e10ddd634f6855e569fee25d4483940970effd2"
 dependencies = [
  "biquad",
  "chrono",
  "clap",
  "crc32fast",
  "crossbeam-channel",
- "desperado",
+ "desperado 0.7.0",
  "futures",
  "hound",
  "num-complex",
@@ -4143,11 +4222,11 @@ dependencies = [
 
 [[package]]
 name = "voracious-ffi"
-version = "0.6.0"
-source = "git+https://github.com/xoolive/desperado?tag=v0.6.0#cef1aff966ac9864c36e384aa8b67a4ec4000ecf"
+version = "0.7.0"
+source = "git+https://github.com/xoolive/desperado?tag=v0.7.0#6e10ddd634f6855e569fee25d4483940970effd2"
 dependencies = [
- "desperado",
- "rs-rtl",
+ "desperado 0.7.0",
+ "rs-rtl 0.7.0",
  "serde_json",
  "thiserror 2.0.21",
  "uniffi",

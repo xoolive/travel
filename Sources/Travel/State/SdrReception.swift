@@ -1,5 +1,6 @@
 import Datalink
 import Foundation
+import Uplink1030
 import VoraciousFFI
 
 extension SdrGain {
@@ -150,6 +151,32 @@ struct SdrDatalinkReception: Equatable {
     let task: Task
     var tuning: SdrTuning?
     var messages = 0
+    /// 1030 MHz: how the reception goes (levels, saturation, load, losses).
+    var health: UplinkReception?
+
+    /// What goes wrong in it, as the uplink1030 CLI warns: saturated or
+    /// lost samples from 0.1 %, a load from 90 %.
+    var healthWarnings: [String] {
+        guard let health else { return [] }
+        var warnings: [String] = []
+        if health.saturated >= 0.001 { warnings.append(String(format: "saturated %.1f %%: lower the gain", health.saturated * 100)) }
+        if health.lost >= 0.001 { warnings.append(String(format: "%.1f %% of samples lost", health.lost * 100)) }
+        if health.load >= 0.9 { warnings.append(String(format: "load %.0f %%", health.load * 100)) }
+        return warnings
+    }
+
+    /// Its levels, on the scale of the interrogations' rssi.
+    var healthLine: String? {
+        guard let health else { return nil }
+        var parts: [String] = []
+        if let noise = health.noiseDb { parts.append(String(format: "noise %.0f dB", noise)) }
+        if let levels = health.levels {
+            parts.append(String(format: "messages %.0f / %.0f / %.0f dB", levels.lowDb, levels.medianDb, levels.highDb))
+        }
+        parts.append(String(format: "load %.0f %%", health.load * 100))
+        if health.lostSeconds > 0 { parts.append(String(format: "%.1f s lost", health.lostSeconds)) }
+        return parts.joined(separator: " · ")
+    }
 
     var caption: String {
         var parts = [task.rawValue]
@@ -229,7 +256,7 @@ extension AppState {
         let sourceID = source.id
         let (onStatus, onBatch) = liveCallbacks(sourceID)
         let feed = SdrUplinkFeed(
-            name: source.name, uri: uri, gain: gain,
+            name: source.name, uri: uri, gain: gain, biasTee: source.sdr?.biasTee == true,
             onStatus: onStatus,
             onBatch: onBatch,
             onTuned: { [weak self] tuning in
@@ -239,6 +266,9 @@ extension AppState {
                 Task { @MainActor in self?.datalinkReceptions[sourceID]?.messages = count }
             }
         )
+        feed.onReception = { [weak self] health in
+            Task { @MainActor in self?.datalinkReceptions[sourceID]?.health = health }
+        }
         if source.sdr?.publishUplink == true { feed.publish(to: redisAddress) }
         start(feed, .uplink, on: source)
     }
@@ -312,6 +342,7 @@ extension AppState {
         } else if after.gain != before.gain, let driver = driver(of: source) {
             sdrFeed(sourceID)?.setGain(after.gain ?? SdrDatalinkReception.defaultGain(driver))
         }
+        if after.biasTee != before.biasTee { switchBiasTee(after.biasTee == true, on: sourceID) }
         if after.publishUplink != before.publishUplink, let feed = sdrFeed(sourceID) as? SdrUplinkFeed {
             feed.publish(to: after.publishUplink == true ? redisAddress : nil)
         }
@@ -576,6 +607,22 @@ extension AppState {
         decoding.remove(reception.url.path)
         vorSessions.removeAll { $0.url == reception.url && $0.observations.isEmpty }
         if let receiver { Task.detached { receiver.stop() } }
+    }
+
+    /// The bias tee switched on what the device receives now: 1030 MHz,
+    /// VORs and localizers (datalink's library takes it when it opens).
+    private func switchBiasTee(_ on: Bool, on sourceID: UUID) {
+        guard let source = liveSources.first(where: { $0.id == sourceID }) else { return }
+        let name = source.name
+        let failed: @Sendable (String) -> Void = { [weak self] failure in
+            Task { @MainActor in self?.reportSdr(name, "bias tee: \(failure)") }
+        }
+        if let feed = sdrFeed(sourceID) as? SdrUplinkFeed { feed.setBiasTee(on, failed: failed) }
+        if let reception = vorReceptions[sourceID], let receiver = decoders[reception.url.path] as? Receiver {
+            Task.detached {
+                do { try receiver.setBiasTee(on: on) } catch { failed("\(error)") }
+            }
+        }
     }
 
     func setGain(_ gain: SdrGain, on sourceID: UUID) {

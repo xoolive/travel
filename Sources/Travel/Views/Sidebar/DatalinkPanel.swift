@@ -57,6 +57,16 @@ struct DatalinkPanel: View {
             Text(reception.caption)
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            if let line = reception.healthLine {
+                Text(line)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(reception.healthWarnings, id: \.self) { warning in
+                Label(warning, systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
             Text("Interrogations go to \(History.displayFolder)/uplink1030/<year>/<day>_sdr.jsonl, and to the aircraft they address.")
                 .font(.caption)
                 .foregroundStyle(.secondary)

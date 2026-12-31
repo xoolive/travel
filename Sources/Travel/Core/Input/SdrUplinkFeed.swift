@@ -25,11 +25,14 @@ final class SdrUplinkFeed: SdrFeeding, @unchecked Sendable {
     private let name: String
     private let uri: String
     private let gain: SdrGain
+    private var biasTee: Bool
     private let queue = DispatchQueue(label: "travel.sdr-uplink")
     private let onStatus: @Sendable (LiveFeed.Status) -> Void
     private let onBatch: @Sendable ([Series]) -> Void
     private let onTuned: @Sendable (SdrTuning) -> Void
     private let onMessages: @Sendable (Int) -> Void
+    /// How the reception goes, about once a second.
+    var onReception: (@Sendable (UplinkReception) -> Void)?
     var onSpectrum: (@Sendable (Double, UInt32, [Float]) -> Void)?
 
     // Touched only on `queue`.
@@ -45,7 +48,7 @@ final class SdrUplinkFeed: SdrFeeding, @unchecked Sendable {
     private var backoff = Backoff()
 
     init(
-        name: String, uri: String, gain: SdrGain,
+        name: String, uri: String, gain: SdrGain, biasTee: Bool,
         onStatus: @escaping @Sendable (LiveFeed.Status) -> Void,
         onBatch: @escaping @Sendable ([Series]) -> Void,
         onTuned: @escaping @Sendable (SdrTuning) -> Void,
@@ -54,6 +57,7 @@ final class SdrUplinkFeed: SdrFeeding, @unchecked Sendable {
         self.name = name
         self.uri = uri
         self.gain = gain
+        self.biasTee = biasTee
         self.onStatus = onStatus
         self.onBatch = onBatch
         self.onTuned = onTuned
@@ -89,6 +93,8 @@ final class SdrUplinkFeed: SdrFeeding, @unchecked Sendable {
 
     private func open() {
         let center = uplinkFrequency()
+        // The switch's state in the URI: a reopened device keeps it.
+        let uri = biasTee == uriBiasTee ? self.uri : Self.with(biasTee, self.uri)
         let settings = UplinkSettings(device: uri, sampleRate: Self.sampleRate, centerHz: center)
         do {
             let receiver = try UplinkReceiver.start(settings: settings, listener: Listener(feed: self))
@@ -143,6 +149,30 @@ final class SdrUplinkFeed: SdrFeeding, @unchecked Sendable {
         }
     }
 
+    /// Whether the URI it was given asks for the bias tee.
+    private var uriBiasTee: Bool { uri.contains("bias_tee=1") }
+
+    /// The URI with `bias_tee` set to this.
+    static func with(_ on: Bool, _ uri: String) -> String {
+        var components = URLComponents(string: uri)
+        var items = (components?.queryItems ?? []).filter { $0.name != "bias_tee" }
+        items.append(URLQueryItem(name: "bias_tee", value: on ? "1" : "0"))
+        components?.queryItems = items
+        return components?.string ?? uri
+    }
+
+    /// Power on the antenna connector, switched while receiving; kept when
+    /// the device is opened again.
+    func setBiasTee(_ on: Bool, failed: @escaping @Sendable (String) -> Void) {
+        queue.async { [self] in
+            biasTee = on
+            guard let receiver else { return }
+            DispatchQueue.global().async {
+                do { try receiver.setBiasTee(on: on) } catch { failed("\(error)") }
+            }
+        }
+    }
+
     func setGain(_ gain: SdrGain) {
         queue.async { [self] in
             guard let receiver else { return }
@@ -193,6 +223,7 @@ final class SdrUplinkFeed: SdrFeeding, @unchecked Sendable {
         func onSpectrum(centerMhz: Double, sampleRate: UInt32, powerDb: [Float]) {
             feed?.onSpectrum?(centerMhz, sampleRate, powerDb)
         }
+        func onReception(reception: UplinkReception) { feed?.onReception?(reception) }
         func onStopped() { feed?.ended(lastError ?? "the receiver stopped (unplugged?)") }
     }
 }

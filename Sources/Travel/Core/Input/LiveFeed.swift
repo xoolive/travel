@@ -132,9 +132,9 @@ struct SdrSettings: Codable, Hashable {
     /// antenna; off unless asked. Applied when the device is opened.
     var biasTee: Bool?
 
-    /// Drivers whose bias tee Travel's libraries switch on. desperado 0.6
-    /// ignores it for an Airspy (fixed in its next version).
-    static let biasTeeDrivers: Set<String> = ["rtlsdr"]
+    /// Drivers whose bias tee Travel's libraries switch (desperado 0.7:
+    /// VOR, ILS and 1030 MHz; datalink's 0.6 ignores it on an Airspy).
+    static let biasTeeDrivers: Set<String> = ["rtlsdr", "airspy"]
 }
 
 extension LiveSource {

@@ -305,11 +305,13 @@ struct LiveSourceEditor: View {
                                 var settings = source.sdr ?? SdrSettings()
                                 settings.biasTee = on ? true : nil
                                 source.sdr = settings
+                                // At once, on what it receives now.
+                                state.updateSdrSettings(source.id) { $0.biasTee = on ? true : nil }
                             }))
                         .disabled(!supported)
                         .help(supported
-                              ? "Puts DC voltage on the antenna connector, to power an LNA or an active antenna. Off unless one needs it: it can damage equipment that does not expect it. Applies when the receiver is opened, and stays on after it is closed, until it is opened again without it or unplugged."
-                              : "Not yet for an Airspy: desperado's next version switches it on")
+                              ? "Puts DC voltage on the antenna connector, to power an LNA or an active antenna. Off unless one needs it: it can damage equipment that does not expect it. Switched at once while receiving; off when the receiver is closed."
+                              : "Not for this receiver")
                     }
                 }
                 Text("Receivers are listed while they are plugged in, and recognised again by their serial number.")
