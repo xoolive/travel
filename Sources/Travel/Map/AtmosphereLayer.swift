@@ -181,23 +181,23 @@ extension AtmosphereOverlay {
         let size = NSSize(width: 18, height: 16)
         let image = NSImage(size: size, flipped: false) { rect in
             NSColor.black.setStroke()
-            for offset in [-1.6, 1.6] {
+            for offset in [-1.4, 1.4] {
                 let trail = NSBezierPath()
                 // Along the diagonal, a little apart, fading towards the tail.
                 let dx = offset * 0.707, dy = -offset * 0.707
-                trail.move(to: NSPoint(x: 1 + dx, y: 1 + dy))
-                trail.line(to: NSPoint(x: 9.5 + dx, y: 7.5 + dy))
-                trail.lineWidth = 1.3
+                trail.move(to: NSPoint(x: 3 + dx, y: 2.5 + dy))
+                trail.line(to: NSPoint(x: 9 + dx, y: 7 + dy))
+                trail.lineWidth = 0.9
                 trail.lineCapStyle = .round
                 trail.setLineDash([2.2, 1.4], count: 2, phase: 0)
                 trail.stroke()
             }
             if let plane = NSImage(systemSymbolName: "airplane", accessibilityDescription: nil)?
-                .withSymbolConfiguration(.init(pointSize: 9, weight: .bold)) {
-                let side = 10.0
+                .withSymbolConfiguration(.init(pointSize: 11, weight: .bold)) {
+                let side = 12.0
                 NSGraphicsContext.current?.saveGraphicsState()
                 let transform = NSAffineTransform()
-                transform.translateX(by: rect.maxX - side / 2 - 0.5, yBy: rect.maxY - side / 2 - 0.5)
+                transform.translateX(by: rect.maxX - side / 2, yBy: rect.maxY - side / 2)
                 transform.rotate(byDegrees: 38)
                 transform.concat()
                 plane.draw(in: NSRect(x: -side / 2, y: -side / 2, width: side, height: side))
