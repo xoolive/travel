@@ -308,7 +308,7 @@ struct LiveSourceEditor: View {
                             }))
                         .disabled(!supported)
                         .help(supported
-                              ? "Puts DC voltage on the antenna connector, to power an LNA or an active antenna. Off unless one needs it: it can damage equipment that does not expect it. Applies when the receiver is opened."
+                              ? "Puts DC voltage on the antenna connector, to power an LNA or an active antenna. Off unless one needs it: it can damage equipment that does not expect it. Applies when the receiver is opened, and stays on after it is closed, until it is opened again without it or unplugged."
                               : "Not yet for an Airspy: desperado's next version switches it on")
                     }
                 }
