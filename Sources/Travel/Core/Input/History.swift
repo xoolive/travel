@@ -23,6 +23,13 @@ enum History {
     /// The Beast receivers' messages, as jet1090 writes them (date=…/).
     static var parquetFolder: URL { folder.appendingPathComponent("parquet") }
 
+    /// Minutes of a Parquet file (Settings ▸ Record).
+    static let parquetMinutesKey = "record.parquetMinutes"
+    static var parquetMinutes: Int {
+        let minutes = UserDefaults.standard.integer(forKey: parquetMinutesKey)
+        return minutes > 0 ? minutes : 10
+    }
+
     /// "~/Documents/data/travel", for the texts.
     static var displayFolder: String { (folder.path as NSString).abbreviatingWithTildeInPath }
 

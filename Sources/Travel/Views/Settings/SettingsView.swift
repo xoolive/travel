@@ -15,11 +15,31 @@ struct SettingsView: View {
                 .tabItem { Label("Resolver", systemImage: "map") }
             HistorySettings(state: state)
                 .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
+            RecordSettings(state: state)
+                .tabItem { Label("Record", systemImage: "record.circle") }
             MapSettings(state: state)
                 .tabItem { Label("Map", systemImage: "globe") }
         }
         .frame(width: 620)
         .preferredColorScheme(.dark)
+    }
+}
+
+// MARK: Record
+
+/// How Live ▸ Record writes.
+struct RecordSettings: View {
+    let state: AppState
+    @AppStorage(History.parquetMinutesKey) private var minutes = 10
+
+    var body: some View {
+        Form {
+            Picker("Parquet file length", selection: $minutes) {
+                ForEach([1, 5, 10, 15, 30, 60], id: \.self) { Text("\($0) min").tag($0) }
+            }
+            .onChange(of: minutes) { state.updateBeastRecording() }
+        }
+        .formStyle(.grouped)
     }
 }
 

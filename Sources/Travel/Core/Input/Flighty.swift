@@ -132,6 +132,9 @@ enum Flighty {
         GROUP BY f.id
         """
 
+    /// Flighty is on this Mac (its database is there).
+    static let isInstalled = FileManager.default.fileExists(atPath: database.path)
+
     /// Own flights tracked by Flighty, and with `manual` those entered by hand.
     static func ownFlights(manual: Bool = false) -> [OwnFlight] {
         (read(query) + (manual ? read(manualQuery) : [])).sorted { $0.departure < $1.departure }

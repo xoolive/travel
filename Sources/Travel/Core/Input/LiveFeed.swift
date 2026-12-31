@@ -68,10 +68,6 @@ struct LiveSource: Identifiable, Codable, Hashable {
     /// Airframes.io: what is written to the day's file.
     var record: Recording?
 
-    /// A Beast or SeRo source written to Parquet (off unless asked: many
-    /// receivers fill a disk).
-    var recordsParquet: Bool { record.map { $0 != .off } ?? false }
-
     enum Recording: String, Codable, Hashable, CaseIterable {
         /// Nothing.
         case off

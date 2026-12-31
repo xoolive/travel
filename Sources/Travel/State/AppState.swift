@@ -546,7 +546,7 @@ final class AppState {
             case .beast:
                 guard let position = source.receiverPosition else { return [] }
                 let serial = serial(of: source.address)
-                let kind = BeastGroup(of: source).map { "Beast · \($0.rawValue)" } ?? "Beast"
+                let kind = BeastGroup(of: source).map { $0 == .services ? "Beast" : "Beast · \($0.rawValue)" } ?? "Beast"
                 return [ReceiverMark(id: source.id.uuidString, name: source.name, position: position, connected: connected,
                                      kind: kind, address: source.address, altitude: source.altitude,
                                      serial: serial, statistics: receiverStatistics[serial])]
@@ -2382,11 +2382,20 @@ final class AppState {
         return hub
     }
 
-    /// Parquet while a running Beast or SeRo source asks for it.
-    private func updateBeastRecording() {
+    /// Live ▸ Record: the receivers written to Parquet while they run
+    /// (other sources later). Kept from one launch to the next.
+    var isRecordingLive = UserDefaults.standard.bool(forKey: "live.recording") {
+        didSet {
+            UserDefaults.standard.set(isRecordingLive, forKey: "live.recording")
+            updateBeastRecording()
+        }
+    }
+
+    /// Parquet while recording and a Beast or SeRo source runs.
+    func updateBeastRecording() {
         guard let beastHub else { return }
-        let recording = liveSources.contains { [.beast, .sero].contains($0.service) && isRunning($0) && $0.recordsParquet }
-        beastHub.record(into: recording ? History.parquetFolder : nil)
+        let recording = isRecordingLive && liveSources.contains { [.beast, .sero].contains($0.service) && isRunning($0) }
+        beastHub.record(into: recording ? History.parquetFolder : nil, seconds: History.parquetMinutes * 60)
     }
 
     /// A feed started for a source: its status shown, the live view too.
@@ -3085,8 +3094,8 @@ final class AppState {
         if card != selectedRadarMark { selectedRadarMark = card }
         let selectedLit = lit(card?.heard == true ? card!.codes : [])
         if selectedLit.count != selectedRadarCount { selectedRadarCount = selectedLit.count }
-        let all = lit(hoveredInterrogators).union(selectedLit)
-        if all != highlighted { highlighted = all }
+        // Lit for the radar clicked only, not the one hovered.
+        if selectedLit != highlighted { highlighted = selectedLit }
     }
 
     private func refreshTrack() {

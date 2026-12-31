@@ -75,6 +75,14 @@ struct SourceList: View {
             Section {
                 SidebarHeader(title: "Live", expanded: $liveExpanded) {
                     Button {
+                        state.isRecordingLive.toggle()
+                    } label: {
+                        Image(systemName: state.isRecordingLive ? "record.circle.fill" : "record.circle")
+                            .foregroundStyle(state.isRecordingLive ? Color.red : Color.primary)
+                    }
+                    .buttonStyle(.borderless)
+                    .help(state.isRecordingLive ? "Stop recording" : "Record the receivers (Parquet, \(History.displayFolder)/parquet)")
+                    Button {
                         draft = LiveSource.template
                     } label: {
                         Image(systemName: "plus")
@@ -353,6 +361,8 @@ struct RecordingCard: View {
 
 /// The Beast receivers of one kind of address, listed together.
 enum BeastGroup: String, CaseIterable, Identifiable {
+    /// Online services: Airframes.io, Flightradar24, SeRo, Digitraffic.
+    case services = "Services"
     case tcp = "TCP"
     case websocket = "WebSocket"
     case udp = "UDP"
@@ -360,6 +370,10 @@ enum BeastGroup: String, CaseIterable, Identifiable {
     var id: String { rawValue }
 
     init?(of source: LiveSource) {
+        if [.airframes, .flightradar24, .sero, .digitraffic].contains(source.service) {
+            self = .services
+            return
+        }
         guard source.service == .beast else { return nil }
         let address = source.address.trimmingCharacters(in: .whitespaces)
         if address.hasPrefix("ws://") || address.hasPrefix("wss://") {
@@ -383,6 +397,8 @@ struct BeastGroupRow: View {
         let running = members.filter(state.isRunning)
         let connected = members.filter { state.status(of: $0) == .connected }
         SidebarHeader(title: group.rawValue, expanded: $expanded) {
+            // Services are started one by one.
+            if group != .services {
             Button {
                 if running.isEmpty { members.forEach(state.start) } else { running.forEach(state.stop) }
             } label: {
@@ -390,13 +406,14 @@ struct BeastGroupRow: View {
             }
             .buttonStyle(.borderless)
             .help(running.isEmpty ? "Start every \(group.rawValue) receiver" : "Stop the \(group.rawValue) receivers")
+            }
         }
         .overlay(alignment: .trailing) {
             Text(running.isEmpty ? "\(members.count)" : "\(connected.count)/\(members.count)")
                 .font(.caption)
                 .monospacedDigit()
                 .foregroundStyle(.secondary)
-                .padding(.trailing, 34)
+                .padding(.trailing, group == .services ? 8 : 34)
                 .allowsHitTesting(false)
         }
     }

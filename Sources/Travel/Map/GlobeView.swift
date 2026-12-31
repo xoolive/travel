@@ -624,7 +624,34 @@ struct GlobeView: NSViewRepresentable {
             return renderer
         }
 
+        /// A selection waiting for the button to come up where it went
+        /// down: a drag starting on an aircraft pans the map, and selects
+        /// nothing.
+        private var pendingSelection: (point: NSPoint, view: MKAnnotationView, map: MKMapView)?
+        private var mouseUpMonitor: Any?
+
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+            guard let event = NSApp.currentEvent, event.type == .leftMouseDown else {
+                select(view, on: mapView)
+                return
+            }
+            if let annotation = view.annotation { mapView.deselectAnnotation(annotation, animated: false) }
+            pendingSelection = (NSEvent.mouseLocation, view, mapView)
+            if mouseUpMonitor == nil {
+                mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
+                    if let self, let pending = self.pendingSelection {
+                        self.pendingSelection = nil
+                        let now = NSEvent.mouseLocation
+                        if hypot(now.x - pending.point.x, now.y - pending.point.y) < 4 {
+                            self.select(pending.view, on: pending.map)
+                        }
+                    }
+                    return event
+                }
+            }
+        }
+
+        private func select(_ view: MKAnnotationView, on mapView: MKMapView) {
             if let airport = view.annotation as? HistoryAirportAnnotation {
                 mapView.deselectAnnotation(airport, animated: false)
                 onSelectHistoryAirport(airport.airport.code)

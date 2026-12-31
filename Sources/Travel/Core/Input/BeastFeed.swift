@@ -18,7 +18,7 @@ final class BeastHubClient: @unchecked Sendable {
     private var hub: BeastHub?
     private var timer: DispatchSourceTimer?
     private var statuses: [String: @Sendable (LiveFeed.Status) -> Void] = [:]
-    private var recording: URL?
+    private var recording: (folder: URL, seconds: Int)?
 
     init(onBatch: @escaping @Sendable ([Series]) -> Void) {
         self.onBatch = onBatch
@@ -51,12 +51,14 @@ final class BeastHubClient: @unchecked Sendable {
         }
     }
 
-    /// Writes every message into this folder (Parquet), or stops.
-    func record(into folder: URL?) {
+    /// Writes every message into this folder (Parquet), a file every
+    /// `seconds`, or stops.
+    func record(into folder: URL?, seconds: Int) {
         queue.async { [self] in
-            guard folder != recording else { return }
-            recording = folder
-            hub?.record(directory: folder?.path)
+            let asked = folder.map { (folder: $0, seconds: seconds) }
+            guard asked?.folder != recording?.folder || asked?.seconds != recording?.seconds else { return }
+            recording = asked
+            hub?.record(directory: folder?.path, intervalSeconds: UInt64(seconds))
         }
     }
 
@@ -70,7 +72,7 @@ final class BeastHubClient: @unchecked Sendable {
     private func start() throws -> BeastHub {
         let hub = try BeastHub(listener: Listener(client: self))
         self.hub = hub
-        if let recording { hub.record(directory: recording.path) }
+        if let recording { hub.record(directory: recording.folder.path, intervalSeconds: UInt64(recording.seconds)) }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
         timer.setEventHandler { [weak self] in

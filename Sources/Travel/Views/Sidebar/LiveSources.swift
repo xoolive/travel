@@ -347,7 +347,6 @@ struct LiveSourceEditor: View {
                         TextField("Longitude", value: $source.longitude, format: .number, prompt: Text("1.3678"))
                         TextField("Altitude (m)", value: $source.altitude, format: .number, prompt: Text("Optional"))
                     }
-                    Toggle("Record (Parquet)", isOn: Binding(get: { source.recordsParquet }, set: { source.record = $0 ? .everything : .off }))
                 }
                 Text("ws://, tcp:// or udp://")
                     .font(.caption)
@@ -356,7 +355,6 @@ struct LiveSourceEditor: View {
                 Form {
                     TextField("Name", text: $source.name, prompt: Text("SeRo"))
                     SecureField("Token", text: $seroToken, prompt: Text(hasSeroToken ? "Saved in the keychain" : "SeRo Systems API token"))
-                    Toggle("Record (Parquet)", isOn: Binding(get: { source.recordsParquet }, set: { source.record = $0 ? .everything : .off }))
                 }
                 HStack {
                     Button("Load Sensors", action: loadSeroSensors)

@@ -139,8 +139,9 @@ pub fn sero_sensors(token: String) -> Result<Vec<SeroSensor>, BeastError> {
 enum Control {
     /// A receiver's position: its positions decoded around it.
     Reference(u64, Option<Position>),
-    /// Where to write what is decoded (Parquet), or nothing.
-    Record(Option<String>),
+    /// Where to write what is decoded (Parquet) and the seconds of a
+    /// file, or nothing.
+    Record(Option<(String, u64)>),
 }
 
 /// Travel's jet1090: one decoder for every Beast receiver, added and
@@ -202,9 +203,10 @@ impl BeastHub {
     /// decoded around its own position; `id` names it in `status` and
     /// `remove`. An id already running is replaced.
     /// Writes every message decoded into this directory as jet1090 does
-    /// (Parquet, `date=…/`); `None` stops, the open file closed.
-    pub fn record(&self, directory: Option<String>) {
-        let _ = self.control.send(Control::Record(directory));
+    /// (Parquet, `date=…/`), a file every `interval_seconds` (60 at least);
+    /// `None` stops, the open file closed.
+    pub fn record(&self, directory: Option<String>, interval_seconds: u64) {
+        let _ = self.control.send(Control::Record(directory.map(|d| (d, interval_seconds))));
     }
 
     pub fn add(&self, id: String, address: String, latitude: Option<f64>, longitude: Option<f64>) -> Result<(), BeastError> {
@@ -321,7 +323,7 @@ async fn decode(
     // Per receiver: messages this second, aircraft with when last heard.
     let mut counts = BTreeMap::<u64, u32>::new();
     let mut heard = BTreeMap::<u64, BTreeMap<u32, std::time::Instant>>::new();
-    let mut recorder: Option<(String, std::sync::mpsc::Sender<recording::Batch>)> = None;
+    let mut recorder: Option<((String, u64), std::sync::mpsc::Sender<recording::Batch>)> = None;
     let mut rows = Vec::<rs1090::parquet::Row>::new();
     loop {
         tokio::select! {
@@ -337,7 +339,7 @@ async fn decode(
                     rows.clear();
                     if let Some(directory) = directory {
                         let failed = listener.clone();
-                        match recording::start(directory.clone().into(), move |error| failed.status("parquet".into(), format!("error: {error}"))) {
+                        match recording::start(directory.0.clone().into(), directory.1, move |error| failed.status("parquet".into(), format!("error: {error}"))) {
                             Ok(tx) => recorder = Some((directory, tx)),
                             Err(error) => listener.status("parquet".into(), format!("error: {error}")),
                         }
@@ -514,7 +516,7 @@ mod tests {
         let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let listener = Arc::new(Collect(Mutex::new(Vec::new())));
         let hub = BeastHub::new(listener.clone()).unwrap();
-        hub.record(Some(directory.to_string_lossy().into_owned()));
+        hub.record(Some(directory.to_string_lossy().into_owned()), 600);
         hub.add("r".into(), format!("tcp://{}", server.local_addr().unwrap()), Some(43.6), Some(1.36)).unwrap();
         let mut stream = server.accept().unwrap().0;
         stream.write_all(&beast("8d406b902015a678d4d220aa4bda")).unwrap();

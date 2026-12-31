@@ -21,13 +21,16 @@ struct HistorySection: View {
         case data
     }
 
+    /// Without Flighty, the History is the receivers' data only.
+    private var shown: Mode { Flighty.isInstalled ? mode : .data }
+
     var body: some View {
         let query = state.historyQuery
         Section {
             SidebarHeader(title: "History", expanded: $expanded) {
                 if state.isScanningHistory {
                     ProgressView().controlSize(.mini)
-                } else if expanded, mode == .data {
+                } else if expanded, shown == .data {
                     Button {
                         state.scanParquetDays()
                     } label: {
@@ -65,7 +68,7 @@ struct HistorySection: View {
                 }
             }
 
-            if expanded {
+            if expanded, Flighty.isInstalled {
                 Picker("", selection: $mode) {
                     Text("Flights").tag(Mode.flights)
                     Text("Data").tag(Mode.data)
@@ -75,7 +78,7 @@ struct HistorySection: View {
                 .controlSize(.small)
                 .padding(.horizontal, 6)
             }
-            if expanded, mode == .data {
+            if expanded, shown == .data {
                 dataRows
             } else if expanded {
                 if let all = state.history {
@@ -188,7 +191,7 @@ struct HistorySection: View {
             Text("The name is saved in Travel. Recording files are not renamed.")
         }
         .onChange(of: expanded, initial: true) { _, open in
-            if open, state.history == nil { state.scanHistory() }
+            if open, state.history == nil, Flighty.isInstalled { state.scanHistory() }
             if open, state.parquetDays == nil { state.scanParquetDays() }
         }
     }
