@@ -285,7 +285,7 @@ struct ContentView: View {
                     Label("Temperature", systemImage: "thermometer.medium")
                 }
                 Toggle(isOn: $state.showsContrails) {
-                    Label("Contrails", systemImage: "cloud")
+                    Label { Text("Contrails") } icon: { Image(nsImage: AtmosphereOverlay.contrailIcon) }
                 }
                 Toggle(isOn: $state.showsAurora) {
                     Label("Aurora Forecast", systemImage: "sparkles")

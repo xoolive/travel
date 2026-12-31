@@ -548,7 +548,7 @@ struct GlobeView: NSViewRepresentable {
                 return renderer
             }
             if overlay is AtmosphereOverlay {
-                let renderer = WindRenderer(overlay: overlay)
+                let renderer = AtmosphereRenderer(overlay: overlay)
                 renderer.alpha = windOpacity
                 return renderer
             }

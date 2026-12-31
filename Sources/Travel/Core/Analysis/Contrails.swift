@@ -83,6 +83,17 @@ enum Contrails {
             guard reaches else { return .none }
             return e >= Contrails.saturationIce(t) ? .persistent : .shortLived
         }
+
+        /// How far the air is from each threshold, continuous (to be
+        /// interpolated): the mixing line's excess over saturation, in
+        /// kelvins of the line (≥ 0: a contrail forms), and the relative
+        /// humidity over ice above 100 % (≥ 0: it persists).
+        func margins(temperature t: Double, vapourPressure e: Double) -> (formation: Double, persistence: Double) {
+            let formation = t < threshold
+                ? (e + slope * (threshold - t) - saturationAtThreshold) / slope
+                : (e - Contrails.saturationWater(t)) / slope
+            return (formation, 100 * e / Contrails.saturationIce(t) - 100)
+        }
     }
 
     static func kind(temperature t: Double, vapourPressure e: Double, pressure p: Double, efficiency: Double = 0.3) -> Kind {

@@ -96,19 +96,27 @@ struct WindScale: View {
         }
     }
 
-    /// Schmidt–Appleman: the two kinds, and the engines' efficiency.
+    /// Schmidt–Appleman: the two kinds, the engines' efficiency, and what
+    /// it means in a bubble.
     private var contrailLegend: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 10) {
-                ForEach([(Contrails.Kind.persistent, "Persistent"), (.shortLived, "Short-lived")], id: \.1) { kind, name in
-                    let c = AtmosphereOverlay.contrailColors[kind.rawValue]
+                ForEach([("Persistent", AtmosphereOverlay.persistent, 1.0), ("Short-lived", AtmosphereOverlay.shortLived, 0.6)], id: \.0) { name, rgb, alpha in
                     HStack(spacing: 4) {
                         RoundedRectangle(cornerRadius: 2)
-                            .fill(Color(red: Double(c.0) / 255, green: Double(c.1) / 255, blue: Double(c.2) / 255))
+                            .fill(Color(red: rgb.0, green: rgb.1, blue: rgb.2).opacity(alpha))
                             .frame(width: 14, height: 8)
                         Text(name)
                     }
                 }
+                Spacer()
+                Button {
+                    showsContrailHelp.toggle()
+                } label: {
+                    Image(systemName: "info.circle")
+                }
+                .buttonStyle(.borderless)
+                .popover(isPresented: $showsContrailHelp, arrowEdge: .top) { contrailHelp }
             }
             .font(.caption2)
             HStack(spacing: 6) {
@@ -120,8 +128,23 @@ struct WindScale: View {
                 .labelsHidden()
                 .controlSize(.mini)
             }
-            .help("Overall propulsion efficiency: 0.3 for older engines, 0.4 for recent ones")
         }
+    }
+
+    @State private var showsContrailHelp = false
+
+    private var contrailHelp: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Schmidt–Appleman criterion").font(.headline)
+            Text("Hot, moist exhaust mixes with the ambient air along a straight line in the temperature and vapour pressure plane. A contrail forms when that line reaches saturation over liquid water: cold enough and humid enough air. It persists where the air is supersaturated over ice; otherwise it evaporates within a minute or so.")
+            Text("η, the engines' overall propulsion efficiency: the share of the fuel's heat that pushes the aircraft rather than warming the exhaust. The higher it is (0.40 for recent engines, 0.30 for older ones), the cooler the exhaust, and the warmer the air in which contrails still form, by about 1.5 °C.")
+            Text("GFS temperature and humidity at the level shown, kriged between its nodes (0.25°). After Schumann (1996).")
+                .foregroundStyle(.secondary)
+        }
+        .font(.callout)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: 340)
+        .padding(14)
     }
 
     private var windScale: some View {

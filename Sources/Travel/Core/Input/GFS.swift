@@ -263,6 +263,20 @@ struct AtmosphereField: Sendable {
         return (bilinear(temperature), bilinear(humidity))
     }
 
+    /// At each node: the contrails' margins (`Contrails.Criterion.margins`).
+    func contrailMargins(_ criterion: Contrails.Criterion) -> (formation: [Float], persistence: [Float]) {
+        var formation = [Float](repeating: 0, count: temperature.count)
+        var persistence = [Float](repeating: 0, count: temperature.count)
+        for k in temperature.indices {
+            let t = Double(temperature[k])
+            let e = Contrails.vapourPressure(temperature: t, gfsHumidity: Double(humidity[k]))
+            let m = criterion.margins(temperature: t, vapourPressure: e)
+            formation[k] = Float(m.formation)
+            persistence[k] = Float(m.persistence)
+        }
+        return (formation, persistence)
+    }
+
     /// The contrail an aircraft leaves there (Schmidt–Appleman).
     func contrail(latitude: Double, longitude: Double, criterion: Contrails.Criterion) -> Contrails.Kind {
         let (t, rh) = sample(latitude: latitude, longitude: longitude)
