@@ -289,9 +289,9 @@ extension GlobeView.Coordinator {
     /// A radar's dish on its pedestal (a bar for the SSR's array along its
     /// rim read as a slashed symbol at this size): the bowl `depth` deep
     /// behind its rim (in rims), turned `tilt` degrees from facing up and
-    /// to the right (negative: towards the horizon), its mast down from
+    /// to the right (positive: towards the sky), its mast down from
     /// the back of the bowl; the whole scaled and centred in `rect`.
-    static func drawRadarGlyph(in rect: NSRect, color: NSColor, tilt: Double = -15, depth: Double = 0.55) {
+    static func drawRadarGlyph(in rect: NSRect, color: NSColor, tilt: Double = 15, depth: Double = 0.55) {
         // The rim, 45° up to the left, in a unit frame; the bowl's back
         // behind it, along the rim's normal.
         let angle = (135 + tilt) * .pi / 180
