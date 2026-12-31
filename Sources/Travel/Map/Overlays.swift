@@ -286,44 +286,45 @@ extension GlobeView.Coordinator {
         return result
     }
 
-    /// A radar's dish on its pedestal (a bar for the SSR's array along its
-    /// rim read as a slashed symbol at this size): the bowl `depth` deep
-    /// behind its rim (in rims), turned `tilt` degrees from facing up and
-    /// to the right (positive: towards the sky), its mast under the
-    /// middle of the bowl; the whole scaled and centred in `rect`.
-    static func drawRadarGlyph(in rect: NSRect, color: NSColor, tilt: Double = 15, depth: Double = 0.55) {
-        // The rim, 45° up to the left, in a unit frame; the bowl's back
-        // behind it, along the rim's normal.
-        let angle = (135 + tilt) * .pi / 180
-        let along = CGVector(dx: cos(angle), dy: sin(angle))
-        let back = CGVector(dx: -along.dy, dy: along.dx)
-        func at(_ u: Double, _ v: Double) -> NSPoint {
-            NSPoint(x: along.dx * u + back.dx * v, y: along.dy * u + back.dy * v)
+    /// A radar's dish: Lucide's `satellite-dish` (lucide.dev, ISC
+    /// licence), its four strokes in its 24-point box drawn into `rect`.
+    static func drawRadarGlyph(in rect: NSRect, color: NSColor) {
+        let s = min(rect.width, rect.height) / 24
+        let origin = NSPoint(x: rect.midX - 12 * s, y: rect.midY + 12 * s)
+        // SVG coordinates: y down.
+        func p(_ x: Double, _ y: Double) -> NSPoint { NSPoint(x: origin.x + x * s, y: origin.y - y * s) }
+        /// An arc of a circle (SVG coordinates and angles, degrees), as segments.
+        func arc(_ path: NSBezierPath, center: (Double, Double), radius: Double, from a0: Double, to a1: Double) {
+            let n = 24
+            for k in 0...n {
+                let a = (a0 + (a1 - a0) * Double(k) / Double(n)) * .pi / 180
+                let point = p(center.0 + radius * cos(a), center.1 + radius * sin(a))
+                if k == 0 && path.isEmpty { path.move(to: point) } else { path.line(to: point) }
+            }
         }
+        let path = NSBezierPath()
+        // The two waves: M18 12a6 6 0 0 0-6-6, M22 12A10 10 0 0 0 12 2.
+        let inner = NSBezierPath(), outer = NSBezierPath()
+        arc(inner, center: (12, 12), radius: 6, from: 0, to: -90)
+        arc(outer, center: (12, 12), radius: 10, from: 0, to: -90)
+        path.append(inner)
+        path.append(outer)
+        // The bowl: an arc of radius 8 round (10, 14) through the lower
+        // left, closed by its rim (rounded at both ends).
         let bowl = NSBezierPath()
-        bowl.move(to: at(0.5, 0))
-        bowl.curve(to: at(-0.5, 0), controlPoint1: at(0.5, depth * 4 / 3), controlPoint2: at(-0.5, depth * 4 / 3))
-        bowl.close()
-        // The mast under the middle of the bowl (it would seem to topple
-        // from its back), the base centred under it.
-        let dish = bowl.bounds
-        let foot = dish.minY - 0.30
-        let stand = NSBezierPath(rect: NSRect(x: dish.midX - 0.055, y: foot + 0.06, width: 0.11, height: dish.midY - foot - 0.06))
-        stand.append(NSBezierPath(roundedRect: NSRect(x: dish.midX - 0.27, y: foot, width: 0.54, height: 0.09), xRadius: 0.03, yRadius: 0.03))
-        let all = NSBezierPath()
-        all.append(bowl)
-        all.append(stand)
-        let bounds = all.bounds
-        let scale = min(rect.width / bounds.width, rect.height / bounds.height)
-        let fit = NSAffineTransform()
-        fit.translateX(by: rect.midX, yBy: rect.midY)
-        fit.scale(by: scale)
-        fit.translateX(by: -bounds.midX, yBy: -bounds.midY)
-        bowl.transform(using: fit as AffineTransform)
-        stand.transform(using: fit as AffineTransform)
-        color.setFill()
-        bowl.fill()
-        stand.fill()
+        arc(bowl, center: (10, 14), radius: 8, from: 206.27, to: 63.73)
+        bowl.curve(to: p(13.724, 19.724), controlPoint1: p(14.099, 20.900), controlPoint2: p(14.164, 20.164))
+        bowl.line(to: p(4.276, 10.276))
+        bowl.curve(to: p(2.824, 10.459), controlPoint1: p(3.836, 9.836), controlPoint2: p(3.100, 9.901))
+        path.append(bowl)
+        // The feed: m9 15 4-4.
+        path.move(to: p(9, 15))
+        path.line(to: p(13, 11))
+        path.lineWidth = 2 * s
+        path.lineCapStyle = .round
+        path.lineJoinStyle = .round
+        color.setStroke()
+        path.stroke()
     }
 
     /// The radar glyph for menus: a template, tinted by the system.
@@ -353,7 +354,7 @@ extension GlobeView.Coordinator {
             ring.lineWidth = selected ? 2 : 1
             (selected ? NSColor.white : NSColor.black.withAlphaComponent(0.5)).setStroke()
             ring.stroke()
-            Self.drawRadarGlyph(in: circle.insetBy(dx: 3.5, dy: 3.5), color: .white)
+            Self.drawRadarGlyph(in: circle.insetBy(dx: 2, dy: 2), color: .white)
             text.draw(at: NSPoint(x: badge + 2, y: (rect.height - text.size().height) / 2))
             return true
         }
