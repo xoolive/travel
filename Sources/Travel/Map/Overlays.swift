@@ -296,18 +296,18 @@ extension GlobeView.Coordinator {
         color.setFill()
         // Mast and base.
         let mast = NSBezierPath()
-        mast.move(to: p(0.38, 0.40))
-        mast.line(to: p(0.42, 0.08))
-        mast.move(to: p(0.18, 0.06))
-        mast.line(to: p(0.66, 0.06))
+        mast.move(to: p(0.36, 0.36))
+        mast.line(to: p(0.40, 0.06))
+        mast.move(to: p(0.14, 0.05))
+        mast.line(to: p(0.66, 0.05))
         mast.lineWidth = line
         mast.lineCapStyle = .round
         mast.stroke()
         // The bowl: its rim, and its back curving behind it.
         let bowl = NSBezierPath()
-        bowl.move(to: p(0.10, 0.80))
-        bowl.line(to: p(0.74, 0.28))
-        bowl.curve(to: p(0.10, 0.80), controlPoint1: p(0.40, 0.02), controlPoint2: p(-0.02, 0.36))
+        bowl.move(to: p(0.04, 0.98))
+        bowl.line(to: p(0.96, 0.30))
+        bowl.curve(to: p(0.04, 0.98), controlPoint1: p(0.50, -0.02), controlPoint2: p(-0.10, 0.40))
         bowl.close()
         bowl.fill()
     }
@@ -315,7 +315,7 @@ extension GlobeView.Coordinator {
     /// The radar glyph for menus: a template, tinted by the system.
     static let radarToolbarIcon: NSImage = {
         let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
-            drawRadarGlyph(in: rect.insetBy(dx: 1.5, dy: 1.5), color: .black)
+            drawRadarGlyph(in: rect.insetBy(dx: 0.5, dy: 0.5), color: .black)
             return true
         }
         image.isTemplate = true
@@ -339,7 +339,7 @@ extension GlobeView.Coordinator {
             ring.lineWidth = selected ? 2 : 1
             (selected ? NSColor.white : NSColor.black.withAlphaComponent(0.5)).setStroke()
             ring.stroke()
-            Self.drawRadarGlyph(in: circle.insetBy(dx: 3.5, dy: 3.5), color: .white)
+            Self.drawRadarGlyph(in: circle.insetBy(dx: 2.8, dy: 2.8), color: .white)
             text.draw(at: NSPoint(x: badge + 2, y: (rect.height - text.size().height) / 2))
             return true
         }
