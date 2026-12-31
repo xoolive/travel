@@ -2924,7 +2924,7 @@ dependencies = [
 [[package]]
 name = "rs1030"
 version = "0.1.0"
-source = "git+https://github.com/xoolive/uplink1030?rev=f53b7c82b453dfd43f114b2b2adf20f1e2845150#f53b7c82b453dfd43f114b2b2adf20f1e2845150"
+source = "git+https://github.com/xoolive/uplink1030?rev=1560c434fcf8b9f417244657abc93ccc087c37e1#1560c434fcf8b9f417244657abc93ccc087c37e1"
 dependencies = [
  "deku 0.20.3",
  "num-complex",
@@ -4135,7 +4135,7 @@ checksum = "8ecb6da28b8a351d773b68d5825ac39017e680750f980f3a1a85cd8dd28a47c1"
 [[package]]
 name = "uplink1030-ffi"
 version = "0.1.0"
-source = "git+https://github.com/xoolive/uplink1030?rev=f53b7c82b453dfd43f114b2b2adf20f1e2845150#f53b7c82b453dfd43f114b2b2adf20f1e2845150"
+source = "git+https://github.com/xoolive/uplink1030?rev=1560c434fcf8b9f417244657abc93ccc087c37e1#1560c434fcf8b9f417244657abc93ccc087c37e1"
 dependencies = [
  "desperado 0.7.0",
  "futures",
