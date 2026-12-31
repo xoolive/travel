@@ -11,6 +11,15 @@ struct HistorySection: View {
     @State private var showsAISRename = false
     @State private var aisTripToRename: History.Entry?
     @State private var aisTitle = ""
+    @AppStorage("sidebar.history.mode") private var mode = Mode.flights
+    @State private var openDays: Set<String> = []
+
+    enum Mode: String {
+        /// Trips: Flighty and the files named after them.
+        case flights
+        /// The receivers' days, in Parquet.
+        case data
+    }
 
     var body: some View {
         let query = state.historyQuery
@@ -18,6 +27,14 @@ struct HistorySection: View {
             SidebarHeader(title: "History", expanded: $expanded) {
                 if state.isScanningHistory {
                     ProgressView().controlSize(.mini)
+                } else if expanded, mode == .data {
+                    Button {
+                        state.scanParquetDays()
+                    } label: {
+                        Image(systemName: "arrow.clockwise")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("Read \(History.parquetFolder.path) again")
                 } else if expanded {
                     // The trips of the filter (all without one) bundled on
                     // the map; clicked again, taken off.
@@ -49,6 +66,18 @@ struct HistorySection: View {
             }
 
             if expanded {
+                Picker("", selection: $mode) {
+                    Text("Flights").tag(Mode.flights)
+                    Text("Data").tag(Mode.data)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .padding(.horizontal, 6)
+            }
+            if expanded, mode == .data {
+                dataRows
+            } else if expanded {
                 if let all = state.history {
                     let years = History.filter(all, query)
                     let filtering = !query.trimmingCharacters(in: .whitespaces).isEmpty
@@ -109,7 +138,7 @@ struct HistorySection: View {
                         // While filtering, the matching trips are shown at once.
                         if filtering || openYears.contains(year.year) {
                             ForEach(year.entries) { entry in
-                                HistoryRow(entry: entry)
+                                HistoryRow(entry: entry, traffic: state.traffic(of: entry).isEmpty ? nil : { state.openWithTraffic(entry) })
                                     .contentShape(Rectangle())
                                     .onTapGesture { state.open(entry) }
                                     .contextMenu {
@@ -119,6 +148,9 @@ struct HistorySection: View {
                                                 aisTitle = entry.displayTitle
                                                 showsAISRename = true
                                             }
+                                        }
+                                        if !state.traffic(of: entry).isEmpty {
+                                            Button("Open with the Receivers' Traffic") { state.openWithTraffic(entry) }
                                         }
                                         if !entry.files.isEmpty {
                                             Button("Show in Finder") {
@@ -157,6 +189,84 @@ struct HistorySection: View {
         }
         .onChange(of: expanded, initial: true) { _, open in
             if open, state.history == nil { state.scanHistory() }
+            if open, state.parquetDays == nil { state.scanParquetDays() }
+        }
+    }
+
+    /// The receivers' days: a click opens one; its trips under it, each
+    /// opened with that traffic.
+    @ViewBuilder private var dataRows: some View {
+        if let days = state.parquetDays {
+            if days.isEmpty {
+                Text("Nothing in \((History.parquetFolder.path as NSString).abbreviatingWithTildeInPath)")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
+            ForEach(days) { day in
+                let trips = state.trips(of: day)
+                dayRow(day, trips: trips.count)
+                    .onAppear { state.countAircraft(day) }
+                if openDays.contains(day.id) {
+                    ForEach(trips) { entry in
+                        HistoryRow(entry: entry)
+                            .contentShape(Rectangle())
+                            .onTapGesture { state.openWithTraffic(entry) }
+                            .help("\(entry.displayTitle) with the receivers' traffic")
+                    }
+                }
+            }
+        } else {
+            Text("Reading \(History.parquetFolder.lastPathComponent)/…")
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func dayRow(_ day: ParquetDays.Day, trips: Int) -> some View {
+        let isOpen = openDays.contains(day.id)
+        let aircraft = state.parquetAircraft[day.id]
+        return HStack(spacing: 4) {
+            Button {
+                withAnimation(.snappy(duration: 0.2)) {
+                    if isOpen { openDays.remove(day.id) } else { openDays.insert(day.id) }
+                }
+            } label: {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.bold))
+                    .rotationEffect(.degrees(isOpen ? 90 : 0))
+                    .frame(width: 10)
+                    .opacity(trips == 0 ? 0.25 : 1)
+            }
+            .buttonStyle(.plain)
+            .disabled(trips == 0)
+            Text(Date(timeIntervalSince1970: day.start)
+                .formatted(Date.FormatStyle(timeZone: .gmt).weekday(.abbreviated).day().month(.abbreviated).year()))
+                .fontWeight(.medium)
+            if trips > 0 {
+                Image(systemName: "airplane")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .help("\(trips) trip\(trips == 1 ? "" : "s") that day")
+            }
+            Spacer()
+            Group {
+                if let aircraft, aircraft >= 0 {
+                    Text("\(aircraft) aircraft")
+                } else {
+                    ProgressView().controlSize(.mini)
+                }
+                Text(ByteCountFormatter.string(fromByteCount: day.bytes, countStyle: .file))
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+        .padding(.leading, 6)
+        .contentShape(Rectangle())
+        .onTapGesture { state.open(day) }
+        .contextMenu {
+            if let folder = day.folder {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([folder]) }
+            }
         }
     }
 
@@ -194,6 +304,8 @@ struct HistorySection: View {
 
 struct HistoryRow: View {
     let entry: History.Entry
+    /// The receivers heard something meanwhile: opens the trip with it.
+    var traffic: (() -> Void)?
 
 
     var body: some View {
@@ -207,6 +319,14 @@ struct HistoryRow: View {
                     Text("\(origin) → \(destination)").foregroundStyle(.secondary).strikethrough(entry.isCancelled)
                 }
                 Spacer(minLength: 4)
+                if let traffic {
+                    Button(action: traffic) {
+                        Image(systemName: "dot.radiowaves.left.and.right")
+                    }
+                    .buttonStyle(.borderless)
+                    .font(.caption)
+                    .help("Open with the receivers' traffic (Parquet)")
+                }
                 // The local day at departure, as Flighty shows it.
                 Text(Date(timeIntervalSince1970: entry.date)
                     .formatted(Date.FormatStyle(timeZone: entry.calendar.timeZone).day().month(.abbreviated)))

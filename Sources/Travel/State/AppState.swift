@@ -1626,6 +1626,10 @@ final class AppState {
 
     /// Past trips by year, newest first; nil until first scanned.
     private(set) var history: [History.Year]?
+    /// The receivers' Parquet days, latest first (History ▸ Data).
+    var parquetDays: [ParquetDays.Day]?
+    /// Aircraft of each day, by its id; -1 while counted.
+    var parquetAircraft: [String: Int] = [:]
     private var historyAISNames: History.AISNames
     private(set) var isScanningHistory = false
     /// Sidebar search and the source of the open history map.
@@ -1681,7 +1685,7 @@ final class AppState {
     }
 
     /// Opens what Travel can read of a past trip; says what it cannot.
-    func open(_ entry: History.Entry) {
+    func open(_ entry: History.Entry, adding extra: [URL] = []) {
         let readable = entry.opened.map(\.url)
         // Its Flighty flight, and the aircraft of its Flightradar24 track,
         // whatever the callsign says (DLH66N for LH1101).
@@ -1692,7 +1696,7 @@ final class AppState {
             historyFlights = [flight.id: (flight, tracked)]
             refreshMine()
         }
-        if readable.isEmpty {
+        if readable.isEmpty, extra.isEmpty {
             let reasons = Set(entry.problems.compactMap(\.problem)).sorted()
             loadError = entry.files.isEmpty
                 ? "Nothing in \(History.folder.path) about \(entry.displayTitle)."
@@ -1703,7 +1707,7 @@ final class AppState {
         let plans = entry.opened.filter { $0.kind == .plan }.compactMap { FlightPlan.load($0.url)?.id }
         tripPlans[entry.id] = plans
         hiddenPlans.subtract(plans)
-        add(readable)
+        add(readable + extra)
     }
 
     /// One pass of the loop above (`force`: whatever the last attempt);
