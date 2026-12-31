@@ -288,34 +288,43 @@ extension GlobeView.Coordinator {
 
     /// A radar's dish on its pedestal, the bowl turned up and to the
     /// right (a bar for the SSR's array along its rim read as a slashed
-    /// symbol at this size).
-    static func drawRadarGlyph(in rect: NSRect, color: NSColor) {
-        func p(_ x: Double, _ y: Double) -> NSPoint { NSPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height) }
-        let line = max(1, rect.width / 9)
-        color.setStroke()
-        color.setFill()
-        // Mast and base.
-        let mast = NSBezierPath()
-        mast.move(to: p(0.36, 0.36))
-        mast.line(to: p(0.40, 0.06))
-        mast.move(to: p(0.14, 0.05))
-        mast.line(to: p(0.66, 0.05))
-        mast.lineWidth = line
-        mast.lineCapStyle = .round
-        mast.stroke()
-        // The bowl: its rim, and its back curving behind it.
+    /// symbol at this size), turned by `tilt` degrees (negative: towards
+    /// the horizon), the whole scaled and centred in `rect`.
+    static func drawRadarGlyph(in rect: NSRect, color: NSColor, tilt: Double = -15) {
+        // The bowl, in a unit square: its rim, and its back behind it.
         let bowl = NSBezierPath()
-        bowl.move(to: p(0.04, 0.98))
-        bowl.line(to: p(0.96, 0.30))
-        bowl.curve(to: p(0.04, 0.98), controlPoint1: p(0.50, -0.02), controlPoint2: p(-0.10, 0.40))
+        bowl.move(to: NSPoint(x: 0.04, y: 0.98))
+        bowl.line(to: NSPoint(x: 0.96, y: 0.30))
+        bowl.curve(to: NSPoint(x: 0.04, y: 0.98), controlPoint1: NSPoint(x: 0.50, y: -0.02), controlPoint2: NSPoint(x: -0.10, y: 0.40))
         bowl.close()
+        let turn = NSAffineTransform()
+        turn.translateX(by: 0.42, yBy: 0.52)
+        turn.rotate(byDegrees: tilt)
+        turn.translateX(by: -0.42, yBy: -0.52)
+        bowl.transform(using: turn as AffineTransform)
+        // Mast and base.
+        let stand = NSBezierPath(rect: NSRect(x: 0.36, y: 0.08, width: 0.11, height: 0.34))
+        stand.append(NSBezierPath(roundedRect: NSRect(x: 0.14, y: 0.0, width: 0.55, height: 0.09), xRadius: 0.03, yRadius: 0.03))
+        let all = NSBezierPath()
+        all.append(bowl)
+        all.append(stand)
+        let bounds = all.bounds
+        let scale = min(rect.width / bounds.width, rect.height / bounds.height)
+        let fit = NSAffineTransform()
+        fit.translateX(by: rect.midX, yBy: rect.midY)
+        fit.scale(by: scale)
+        fit.translateX(by: -bounds.midX, yBy: -bounds.midY)
+        bowl.transform(using: fit as AffineTransform)
+        stand.transform(using: fit as AffineTransform)
+        color.setFill()
         bowl.fill()
+        stand.fill()
     }
 
     /// The radar glyph for menus: a template, tinted by the system.
     static let radarToolbarIcon: NSImage = {
         let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
-            drawRadarGlyph(in: rect.insetBy(dx: 0.5, dy: 0.5), color: .black)
+            drawRadarGlyph(in: rect.insetBy(dx: 1, dy: 1), color: .black)
             return true
         }
         image.isTemplate = true
@@ -339,7 +348,7 @@ extension GlobeView.Coordinator {
             ring.lineWidth = selected ? 2 : 1
             (selected ? NSColor.white : NSColor.black.withAlphaComponent(0.5)).setStroke()
             ring.stroke()
-            Self.drawRadarGlyph(in: circle.insetBy(dx: 2.8, dy: 2.8), color: .white)
+            Self.drawRadarGlyph(in: circle.insetBy(dx: 3.5, dy: 3.5), color: .white)
             text.draw(at: NSPoint(x: badge + 2, y: (rect.height - text.size().height) / 2))
             return true
         }
