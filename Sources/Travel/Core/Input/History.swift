@@ -20,6 +20,9 @@ enum History {
         return defaultFolder
     }
 
+    /// The Beast receivers' messages, as jet1090 writes them (date=…/).
+    static var parquetFolder: URL { folder.appendingPathComponent("parquet") }
+
     /// "~/Documents/data/travel", for the texts.
     static var displayFolder: String { (folder.path as NSString).abbreviatingWithTildeInPath }
 

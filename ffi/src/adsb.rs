@@ -18,6 +18,8 @@ use rs1090::source::beast::{self, BeastSource, ConnectionStatus};
 use rs1090::source::sero::{self, SeroClient};
 use tokio::sync::{mpsc, watch};
 
+use crate::recording;
+
 /// Where messages go: called from Rust threads.
 #[uniffi::export(with_foreign)]
 pub trait BeastListener: Send + Sync {
@@ -137,6 +139,8 @@ pub fn sero_sensors(token: String) -> Result<Vec<SeroSensor>, BeastError> {
 enum Control {
     /// A receiver's position: its positions decoded around it.
     Reference(u64, Option<Position>),
+    /// Where to write what is decoded (Parquet), or nothing.
+    Record(Option<String>),
 }
 
 /// Travel's jet1090: one decoder for every Beast receiver, added and
@@ -197,6 +201,12 @@ impl BeastHub {
     /// Starts receiving from a receiver (jet1090's address), its positions
     /// decoded around its own position; `id` names it in `status` and
     /// `remove`. An id already running is replaced.
+    /// Writes every message decoded into this directory as jet1090 does
+    /// (Parquet, `date=…/`); `None` stops, the open file closed.
+    pub fn record(&self, directory: Option<String>) {
+        let _ = self.control.send(Control::Record(directory));
+    }
+
     pub fn add(&self, id: String, address: String, latitude: Option<f64>, longitude: Option<f64>) -> Result<(), BeastError> {
         let source = source(&address)?;
         self.remove(id.clone());
@@ -311,11 +321,29 @@ async fn decode(
     // Per receiver: messages this second, aircraft with when last heard.
     let mut counts = BTreeMap::<u64, u32>::new();
     let mut heard = BTreeMap::<u64, BTreeMap<u32, std::time::Instant>>::new();
+    let mut recorder: Option<(String, std::sync::mpsc::Sender<recording::Batch>)> = None;
+    let mut rows = Vec::<rs1090::parquet::Row>::new();
     loop {
         tokio::select! {
-            Some(Control::Reference(serial, reference)) = control.recv() => {
-                references.insert(serial, reference);
-            }
+            Some(control) = control.recv() => match control {
+                Control::Reference(serial, reference) => {
+                    references.insert(serial, reference);
+                }
+                Control::Record(directory) => {
+                    if recorder.as_ref().map(|(d, _)| d) == directory.as_ref() { continue }
+                    if let Some((_, tx)) = recorder.take() {
+                        let _ = tx.send(recording::Batch::Rows(std::mem::take(&mut rows)));
+                    }
+                    rows.clear();
+                    if let Some(directory) = directory {
+                        let failed = listener.clone();
+                        match recording::start(directory.clone().into(), move |error| failed.status("parquet".into(), format!("error: {error}"))) {
+                            Ok(tx) => recorder = Some((directory, tx)),
+                            Err(error) => listener.status("parquet".into(), format!("error: {error}")),
+                        }
+                    }
+                }
+            },
             message = rx.recv() => {
                 let Some(mut message) = message else { break };
                 let address = match message.frame.first().map(|b| b >> 3) {
@@ -344,6 +372,9 @@ async fn decode(
                 if let Some(decoded) = &mut message.message {
                     MessageProcessor::new(decoded, &mut aircraft).sanitize_commb().record_observed_bds().finish();
                 }
+                if recorder.is_some() {
+                    rows.push(rs1090::parquet::Row::from(&message));
+                }
                 if let Ok(json) = serde_json::to_string(&message) {
                     lines.push(json);
                 }
@@ -354,6 +385,11 @@ async fn decode(
                 }
             }
             _ = second.tick() => {
+                if let Some((_, tx)) = &recorder {
+                    if !rows.is_empty() {
+                        let _ = tx.send(recording::Batch::Rows(std::mem::take(&mut rows)));
+                    }
+                }
                 let minute = Duration::from_secs(60);
                 for aircraft in heard.values_mut() {
                     aircraft.retain(|_, last| last.elapsed() < minute);
@@ -374,6 +410,9 @@ async fn decode(
     }
     if !lines.is_empty() {
         listener.messages(lines);
+    }
+    if let Some((_, tx)) = recorder {
+        let _ = tx.send(recording::Batch::Rows(rows));
     }
 }
 
@@ -464,5 +503,30 @@ mod tests {
         assert_eq!(json["icao24"], "406b90");
         assert_eq!(json["callsign"], "EZY85MH");
         assert_eq!(json["metadata"].as_array().unwrap().len(), 2);
+    }
+
+    /// Recorded: one Parquet file in date=…/, complete once stopped.
+    #[test]
+    fn recorded_as_jet1090() {
+        use std::io::Write;
+        let directory = std::env::temp_dir().join(format!("travel-parquet-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&directory);
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let listener = Arc::new(Collect(Mutex::new(Vec::new())));
+        let hub = BeastHub::new(listener.clone()).unwrap();
+        hub.record(Some(directory.to_string_lossy().into_owned()));
+        hub.add("r".into(), format!("tcp://{}", server.local_addr().unwrap()), Some(43.6), Some(1.36)).unwrap();
+        let mut stream = server.accept().unwrap().0;
+        stream.write_all(&beast("8d406b902015a678d4d220aa4bda")).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        hub.stop();
+        std::thread::sleep(Duration::from_secs(1));
+        let days: Vec<_> = std::fs::read_dir(&directory).unwrap().flatten().map(|e| e.path()).collect();
+        assert_eq!(days.len(), 1);
+        assert!(days[0].file_name().unwrap().to_string_lossy().starts_with("date="));
+        let files: Vec<_> = std::fs::read_dir(&days[0]).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert!(files[0].ends_with(".parquet"), "{files:?}");
+        println!("PARQUET {}", days[0].join(&files[0]).display());
     }
 }

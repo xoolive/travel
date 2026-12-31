@@ -2365,6 +2365,12 @@ final class AppState {
                 }
             }
         }
+        hub.onRecordingError = { [weak self] message in
+            Task { @MainActor in
+                guard let self else { return }
+                self.endActivity(self.beginActivity("Parquet"), error: "Parquet, \(History.parquetFolder.path): \(message)")
+            }
+        }
         hub.onStatistics = { [weak self] statistics in
             Task { @MainActor in self?.receive(statistics: statistics) }
         }
@@ -2372,11 +2378,19 @@ final class AppState {
         return hub
     }
 
+    /// Parquet while a running Beast or SeRo source asks for it.
+    private func updateBeastRecording() {
+        guard let beastHub else { return }
+        let recording = liveSources.contains { [.beast, .sero].contains($0.service) && isRunning($0) && $0.recordsParquet }
+        beastHub.record(into: recording ? History.parquetFolder : nil)
+    }
+
     /// A feed started for a source: its status shown, the live view too.
     func run(_ feed: LiveFeeding, for source: LiveSource) {
         feeds[source.id] = feed
         liveStatus[source.id] = .connecting
         feed.start()
+        updateBeastRecording()
         if !isLive { selection = [Self.tag(source)] }
     }
 
@@ -2409,6 +2423,7 @@ final class AppState {
     func stop(_ source: LiveSource) {
         feeds[source.id]?.stop()
         feeds[source.id] = nil
+        updateBeastRecording()
         seroPositions[source.id] = nil
         liveStatus[source.id] = nil
         datalinkReceptions[source.id] = nil

@@ -10,12 +10,15 @@ final class BeastHubClient: @unchecked Sendable {
     private let onBatch: @Sendable ([Series]) -> Void
     /// Each receiver's last second, by serial.
     var onStatistics: @Sendable ([UInt64: ReceiverMark.Statistics]) -> Void = { _ in }
+    /// Writing the Parquet files failed.
+    var onRecordingError: @Sendable (String) -> Void = { _ in }
 
     // Touched only on `queue`.
     private let builder = Builder()
     private var hub: BeastHub?
     private var timer: DispatchSourceTimer?
     private var statuses: [String: @Sendable (LiveFeed.Status) -> Void] = [:]
+    private var recording: URL?
 
     init(onBatch: @escaping @Sendable ([Series]) -> Void) {
         self.onBatch = onBatch
@@ -48,6 +51,15 @@ final class BeastHubClient: @unchecked Sendable {
         }
     }
 
+    /// Writes every message into this folder (Parquet), or stops.
+    func record(into folder: URL?) {
+        queue.async { [self] in
+            guard folder != recording else { return }
+            recording = folder
+            hub?.record(directory: folder?.path)
+        }
+    }
+
     func remove(id: String) {
         queue.async { [self] in
             statuses[id] = nil
@@ -58,6 +70,7 @@ final class BeastHubClient: @unchecked Sendable {
     private func start() throws -> BeastHub {
         let hub = try BeastHub(listener: Listener(client: self))
         self.hub = hub
+        if let recording { hub.record(directory: recording.path) }
         let timer = DispatchSource.makeTimerSource(queue: queue)
         timer.schedule(deadline: .now() + 0.5, repeating: 0.5)
         timer.setEventHandler { [weak self] in
@@ -80,6 +93,10 @@ final class BeastHubClient: @unchecked Sendable {
     }
 
     fileprivate func status(_ id: String, _ status: String) {
+        if id == "parquet" {
+            onRecordingError(status.hasPrefix("error: ") ? String(status.dropFirst(7)) : status)
+            return
+        }
         queue.async { [self] in
             switch status {
             case "connected": statuses[id]?(.connected)

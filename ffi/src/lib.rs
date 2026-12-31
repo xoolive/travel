@@ -7,5 +7,6 @@ pub use uplink1030_ffi;
 pub use voracious_ffi;
 
 mod adsb;
+mod recording;
 
 uniffi::setup_scaffolding!("adsb");
