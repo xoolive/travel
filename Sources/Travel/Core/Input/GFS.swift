@@ -218,3 +218,54 @@ struct WindField: Sendable {
         return (bilinear(u), bilinear(v))
     }
 }
+
+/// Temperature and humidity of one pressure level at one time, on GFS's grid.
+struct AtmosphereField: Sendable {
+    var step: GFS.Step
+    var hPa: Int
+    var grid: Grib2.Grid
+    /// Kelvin, row by row from the north.
+    var temperature: [Float]
+    /// Percent, as NCEP gives it (over ice below −20 °C).
+    var humidity: [Float]
+
+    /// Reads it from a saved step; nil when the level is missing.
+    static func read(_ step: GFS.Step, hPa: Int) -> AtmosphereField? {
+        guard let data = try? Data(contentsOf: step.local) else { return nil }
+        let pascals = Double(hPa * 100)
+        // Meteorology (0): temperature (0, 0), relative humidity (1, 1).
+        guard let fields = try? Grib2.fields(in: data, decode: { d, c, n, level in
+            d == 0 && ((c == 0 && n == 0) || (c == 1 && n == 1)) && level == pascals
+        }) else { return nil }
+        let level = fields.filter { $0.surfaceType == 100 && $0.surfaceValue == pascals && !$0.values.isEmpty }
+        guard let t = level.first(where: { $0.category == 0 && $0.number == 0 }),
+              let rh = level.first(where: { $0.category == 1 && $0.number == 1 }),
+              t.grid == rh.grid, t.grid.southward
+        else { return nil }
+        return AtmosphereField(step: step, hPa: hPa, grid: t.grid, temperature: t.values, humidity: rh.values)
+    }
+
+    /// Temperature (K) and humidity (%) at a position, bilinear.
+    func sample(latitude: Double, longitude: Double) -> (temperature: Double, humidity: Double) {
+        let g = grid
+        var x = (longitude - g.longitude1) / g.di
+        x = x.truncatingRemainder(dividingBy: Double(g.ni))
+        if x < 0 { x += Double(g.ni) }
+        let y = min(Double(g.nj - 1), max(0, (g.latitude1 - latitude) / g.dj))
+        let i0 = Int(x), j0 = min(g.nj - 2, Int(y))
+        let i1 = (i0 + 1) % g.ni
+        let fx = x - Double(i0), fy = y - Double(j0)
+        func bilinear(_ a: [Float]) -> Double {
+            let top = Double(a[j0 * g.ni + i0]) * (1 - fx) + Double(a[j0 * g.ni + i1]) * fx
+            let bottom = Double(a[(j0 + 1) * g.ni + i0]) * (1 - fx) + Double(a[(j0 + 1) * g.ni + i1]) * fx
+            return top * (1 - fy) + bottom * fy
+        }
+        return (bilinear(temperature), bilinear(humidity))
+    }
+
+    /// The contrail an aircraft leaves there (Schmidt–Appleman).
+    func contrail(latitude: Double, longitude: Double, criterion: Contrails.Criterion) -> Contrails.Kind {
+        let (t, rh) = sample(latitude: latitude, longitude: longitude)
+        return criterion.kind(temperature: t, vapourPressure: Contrails.vapourPressure(temperature: t, gfsHumidity: rh))
+    }
+}

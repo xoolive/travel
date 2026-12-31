@@ -58,6 +58,73 @@ struct WindScale: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
+            switch state.atmosphereShading {
+            case .temperature: temperatureScale
+            case .contrails: contrailLegend
+            case nil: windScale
+            }
+            opacityRow
+            Text(caption)
+                .font(.caption2.monospacedDigit())
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .frame(width: 260)
+    }
+
+    private var temperatureScale: some View {
+        VStack(spacing: 2) {
+            LinearGradient(
+                stops: AtmosphereOverlay.stops.map { stop in
+                    let (r, g, b) = AtmosphereOverlay.color(celsius: stop.celsius)
+                    return Gradient.Stop(color: Color(red: r, green: g, blue: b), location: (stop.celsius + 80) / 110)
+                },
+                startPoint: .leading, endPoint: .trailing
+            )
+            .frame(height: 8)
+            .clipShape(RoundedRectangle(cornerRadius: 2))
+            HStack {
+                ForEach([-80, -60, -40, -20, 0, 20], id: \.self) { celsius in
+                    if celsius > -80 { Spacer() }
+                    Text(celsius == 20 ? "20 °C" : "\(celsius)")
+                }
+            }
+            .font(.caption2.monospacedDigit())
+            .foregroundStyle(.secondary)
+        }
+    }
+
+    /// Schmidt–Appleman: the two kinds, and the engines' efficiency.
+    private var contrailLegend: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(spacing: 10) {
+                ForEach([(Contrails.Kind.persistent, "Persistent"), (.shortLived, "Short-lived")], id: \.1) { kind, name in
+                    let c = AtmosphereOverlay.contrailColors[kind.rawValue]
+                    HStack(spacing: 4) {
+                        RoundedRectangle(cornerRadius: 2)
+                            .fill(Color(red: Double(c.0) / 255, green: Double(c.1) / 255, blue: Double(c.2) / 255))
+                            .frame(width: 14, height: 8)
+                        Text(name)
+                    }
+                }
+            }
+            .font(.caption2)
+            HStack(spacing: 6) {
+                Text("η").font(.caption2).foregroundStyle(.secondary)
+                Picker("", selection: $state.contrailEfficiency) {
+                    ForEach([0.3, 0.35, 0.4], id: \.self) { Text(String(format: "%.2f", $0)).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.mini)
+            }
+            .help("Overall propulsion efficiency: 0.3 for older engines, 0.4 for recent ones")
+        }
+    }
+
+    private var windScale: some View {
             VStack(spacing: 2) {
                 LinearGradient(
                     stops: WindOverlay.stops.map { stop in
@@ -77,6 +144,9 @@ struct WindScale: View {
                 .font(.caption2.monospacedDigit())
                 .foregroundStyle(.secondary)
             }
+    }
+
+    private var opacityRow: some View {
             HStack(spacing: 6) {
                 Text("Opacity").font(.caption2).foregroundStyle(.secondary)
                 Slider(value: $state.windOpacity, in: 0...1)
@@ -86,25 +156,16 @@ struct WindScale: View {
                     .foregroundStyle(.secondary)
                     .frame(width: 32, alignment: .trailing)
             }
-            Text(caption)
-                .font(.caption2.monospacedDigit())
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 7)
-        .frame(width: 260)
     }
 
     /// "GFS 12z +3 h · valid 26 Dec 15:00 UTC", or why there is nothing.
     private var caption: String {
         // Why, in the activities.
-        guard let field = state.wind else { return "GFS · no data" }
+        guard let step = state.atmosphereShading == nil ? state.wind?.step : state.atmosphere?.step else { return "GFS · no data" }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_GB")
         formatter.timeZone = TimeZone(identifier: "UTC")
         formatter.dateFormat = "d MMM HH:mm"
-        let step = field.step
         let kind = step.hour == 0 ? "analysis" : "+\(step.hour) h"
         return "GFS \(step.cycle)z \(kind) · valid \(formatter.string(from: Date(timeIntervalSince1970: step.valid))) UTC"
     }

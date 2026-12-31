@@ -97,6 +97,14 @@ extension ContentView {
             }
             state.showsWind = true
         }
+        // --shading temperature|contrails [hPa]: that shading on.
+        if let i = options.firstIndex(of: "--shading"), i + 1 < options.count,
+           let shading = AtmosphereShading(rawValue: options[i + 1]) {
+            if i + 2 < options.count, let level = Int(options[i + 2]), GFS.levels.contains(where: { $0.hPa == level }) {
+                state.windLevel = level
+            }
+            state.atmosphereShading = shading
+        }
         // As Go ▸ Go to… (⌘G) with this text: the first match.
         if let i = options.firstIndex(of: "--goto"), i + 1 < options.count,
            let airport = Airports.search(options[i + 1], limit: 1).first {

@@ -763,6 +763,8 @@ final class AppState {
         var navaids = false
         var airports = true
         var receivers = UserDefaults.standard.object(forKey: "map.receivers") as? Bool ?? true
+        /// Secondary radars heard interrogating.
+        var radars = UserDefaults.standard.object(forKey: "map.radars") as? Bool ?? true
     }
 
     var mapLayers = MapLayers() {
@@ -771,6 +773,8 @@ final class AppState {
             if mapLayers.airports { loadResolverAirports() }
             UserDefaults.standard.set(mapLayers.receivers, forKey: "map.receivers")
             if !mapLayers.receivers { selectedReceiver = nil }
+            UserDefaults.standard.set(mapLayers.radars, forKey: "map.radars")
+            if !mapLayers.radars { selectedRadar = nil }
         }
     }
 
@@ -1332,8 +1336,42 @@ final class AppState {
     var showsWind = false {
         didSet {
             guard showsWind != oldValue else { return }
-            if showsWind { startWind() } else { windTask?.cancel(); windTask = nil; wind = nil; windKey = nil }
+            weatherLayersChanged()
         }
+    }
+    /// A level's temperature or contrails shaded on the map (instead of
+    /// the wind's speed, its particles kept), from the same GFS files.
+    var atmosphereShading: AtmosphereShading? {
+        didSet {
+            guard atmosphereShading != oldValue else { return }
+            weatherLayersChanged()
+        }
+    }
+    var showsTemperature: Bool {
+        get { atmosphereShading == .temperature }
+        set { atmosphereShading = newValue ? .temperature : atmosphereShading == .temperature ? nil : atmosphereShading }
+    }
+    var showsContrails: Bool {
+        get { atmosphereShading == .contrails }
+        set { atmosphereShading = newValue ? .contrails : atmosphereShading == .contrails ? nil : atmosphereShading }
+    }
+    /// Overall propulsion efficiency of the contrails' criterion: 0.3 for
+    /// older engines, 0.4 for recent ones.
+    var contrailEfficiency = UserDefaults.standard.object(forKey: "map.contrailEfficiency") as? Double ?? 0.3 {
+        didSet { UserDefaults.standard.set(contrailEfficiency, forKey: "map.contrailEfficiency") }
+    }
+    /// Temperature and humidity of the level at the step nearest the displayed time.
+    private(set) var atmosphere: AtmosphereField?
+    /// Any GFS layer on: the files fetched, the fields read.
+    var showsWeather: Bool { showsWind || atmosphereShading != nil }
+
+    private func weatherLayersChanged() {
+        if !showsWeather {
+            windTask?.cancel(); windTask = nil; wind = nil; atmosphere = nil; windKey = nil
+            return
+        }
+        windKey = nil
+        if windTask == nil { startWind() } else { refreshWind() }
     }
     /// The pressure level shown (hPa), one of `GFS.levels`.
     var windLevel = 250 {
@@ -1355,7 +1393,7 @@ final class AppState {
             while !Task.isCancelled {
                 guard let self else { return }
                 let t = dataset == nil || currentTime == 0 ? Date().timeIntervalSince1970 : currentTime
-                let activity = beginActivity("Downloading GFS winds")
+                let activity = beginActivity("Downloading GFS (wind, temperature, humidity)")
                 let (saved, steps) = await Task.detached(priority: .utility) { () -> (Int, [GFS.Step]) in
                     let now = Date().timeIntervalSince1970
                     let latest = await GFS.latestRun(before: now)
@@ -1386,20 +1424,27 @@ final class AppState {
     }
 
     private func refreshWind() {
-        guard showsWind else { return }
+        guard showsWeather else { return }
         let t = dataset == nil || currentTime == 0 ? Date().timeIntervalSince1970 : currentTime
         guard let step = GFS.nearest(t, in: windSteps) else {
             wind = nil
+            atmosphere = nil
             windKey = nil
             return
         }
         let level = windLevel
-        let key = "\(step.local.path)|\(level)"
+        let (needsWind, needsAtmosphere) = (showsWind, atmosphereShading != nil)
+        let key = "\(step.local.path)|\(level)|\(needsWind)|\(needsAtmosphere)"
         guard key != windKey else { return }
         windKey = key
         Task {
-            let field = await Task.detached(priority: .userInitiated) { WindField.read(step, hPa: level) }.value
-            if windKey == key { wind = field }
+            let (field, air) = await Task.detached(priority: .userInitiated) {
+                (needsWind ? WindField.read(step, hPa: level) : nil, needsAtmosphere ? AtmosphereField.read(step, hPa: level) : nil)
+            }.value
+            if windKey == key {
+                wind = field
+                atmosphere = air
+            }
         }
     }
 

@@ -173,7 +173,7 @@ struct ContentView: View {
 
             // The wind layer: its level above the map's compass, its scale
             // left of the zoom buttons (above the clock when it shows).
-            if state.showsWind {
+            if state.showsWeather {
                 WindLevelSlider(state: state)
                     .floatingPanel(corner: 12)
                     .padding(.trailing, 12)
@@ -272,10 +272,20 @@ struct ContentView: View {
                     Label { Text("Airports") } icon: { Image(nsImage: AirportSymbol.toolbarIcon) }
                 }
                 Toggle(isOn: $state.mapLayers.receivers) {
-                    Label("Receivers", systemImage: "antenna.radiowaves.left.and.right")
+                    Label("Receivers", systemImage: "dot.radiowaves.left.and.right")
                 }
+                Toggle(isOn: $state.mapLayers.radars) {
+                    Label { Text("Radars (SSR)") } icon: { Image(nsImage: GlobeView.Coordinator.radarToolbarIcon) }
+                }
+                Divider()
                 Toggle(isOn: $state.showsWind) {
                     Label("Wind", systemImage: "wind")
+                }
+                Toggle(isOn: $state.showsTemperature) {
+                    Label("Temperature", systemImage: "thermometer.medium")
+                }
+                Toggle(isOn: $state.showsContrails) {
+                    Label("Contrails", systemImage: "cloud")
                 }
                 Toggle(isOn: $state.showsAurora) {
                     Label("Aurora Forecast", systemImage: "sparkles")

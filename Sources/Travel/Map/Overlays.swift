@@ -218,7 +218,7 @@ extension GlobeView.Coordinator {
             ring.stroke()
             let configuration = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
                 .applying(.init(paletteColors: [.white]))
-            if let symbol = NSImage(systemSymbolName: "antenna.radiowaves.left.and.right", accessibilityDescription: nil)?
+            if let symbol = NSImage(systemSymbolName: "dot.radiowaves.left.and.right", accessibilityDescription: nil)?
                 .withSymbolConfiguration(configuration) {
                 let origin = NSPoint(x: (rect.width - symbol.size.width) / 2, y: (rect.height - symbol.size.height) / 2)
                 symbol.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 1)
@@ -286,6 +286,51 @@ extension GlobeView.Coordinator {
         return result
     }
 
+    /// A radar's dish on its pedestal: the bowl turned up and to the
+    /// right, its feed in front, the mast on a base.
+    static func drawRadarGlyph(in rect: NSRect, color: NSColor) {
+        func p(_ x: Double, _ y: Double) -> NSPoint { NSPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height) }
+        let line = max(1, rect.width / 9)
+        color.setStroke()
+        color.setFill()
+        // Mast and base.
+        let mast = NSBezierPath()
+        mast.move(to: p(0.38, 0.40))
+        mast.line(to: p(0.42, 0.08))
+        mast.move(to: p(0.18, 0.06))
+        mast.line(to: p(0.66, 0.06))
+        mast.lineWidth = line
+        mast.lineCapStyle = .round
+        mast.stroke()
+        // The bowl: its rim, and its back curving behind it.
+        let bowl = NSBezierPath()
+        bowl.move(to: p(0.10, 0.86))
+        bowl.line(to: p(0.80, 0.30))
+        bowl.curve(to: p(0.10, 0.86), controlPoint1: p(0.42, 0.02), controlPoint2: p(-0.02, 0.36))
+        bowl.close()
+        bowl.fill()
+        // The feed, at the focus in front of the bowl.
+        let feed = NSBezierPath()
+        feed.move(to: p(0.45, 0.58))
+        feed.line(to: p(0.76, 0.86))
+        feed.lineWidth = line * 0.8
+        feed.lineCapStyle = .round
+        feed.stroke()
+        let dot = line * 1.1
+        let focus = p(0.78, 0.88)
+        NSBezierPath(ovalIn: NSRect(x: focus.x - dot, y: focus.y - dot, width: 2 * dot, height: 2 * dot)).fill()
+    }
+
+    /// The radar glyph for menus: a template, tinted by the system.
+    static let radarToolbarIcon: NSImage = {
+        let image = NSImage(size: NSSize(width: 16, height: 16), flipped: false) { rect in
+            drawRadarGlyph(in: rect.insetBy(dx: 1.5, dy: 1.5), color: .black)
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
+
     private static func drawnRadarImage(_ code: String, selected: Bool) -> NSImage {
         let font = NSFont.monospacedSystemFont(ofSize: 10, weight: .bold)
         let text = NSAttributedString(string: code, attributes: [
@@ -294,9 +339,6 @@ extension GlobeView.Coordinator {
         ])
         let badge: CGFloat = 18
         let width = badge + 2 + ceil(text.size().width)
-        let glyph = NSImage(systemSymbolName: "dot.radiowaves.left.and.right", accessibilityDescription: nil)?
-            .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 9, weight: .bold)
-                .applying(NSImage.SymbolConfiguration(paletteColors: [.white])))
         return NSImage(size: NSSize(width: width, height: badge), flipped: false) { rect in
             let circle = NSRect(x: 0, y: 0, width: badge, height: badge).insetBy(dx: 1, dy: 1)
             Self.radarColor.setFill()
@@ -306,10 +348,7 @@ extension GlobeView.Coordinator {
             ring.lineWidth = selected ? 2 : 1
             (selected ? NSColor.white : NSColor.black.withAlphaComponent(0.5)).setStroke()
             ring.stroke()
-            if let glyph {
-                glyph.draw(in: NSRect(x: circle.midX - glyph.size.width / 2, y: circle.midY - glyph.size.height / 2,
-                                      width: glyph.size.width, height: glyph.size.height))
-            }
+            Self.drawRadarGlyph(in: circle.insetBy(dx: 3.5, dy: 3.5), color: .white)
             text.draw(at: NSPoint(x: badge + 2, y: (rect.height - text.size().height) / 2))
             return true
         }

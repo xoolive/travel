@@ -4,13 +4,19 @@ import MapKit
 
 /// The wind speed of a level as colour shading over the whole map, as
 /// windy.com does: calm in blue, jet streams in red and purple.
-final class WindOverlay: NSObject, MKOverlay {
+/// An overlay drawn as one image over the world (Mercator, ±84.5°).
+protocol ShadedOverlay: MKOverlay {
+    var image: CGImage? { get }
+}
+
+final class WindOverlay: NSObject, ShadedOverlay {
     let field: WindField
     let coordinate = CLLocationCoordinate2D(latitude: 0, longitude: 0)
     /// Short of the poles: an overlay out to the edge of the Mercator world
     /// has MapKit's globe smear it over the polar caps.
     static let latitudeLimit = 84.5
-    let boundingMapRect: MKMapRect = {
+    var boundingMapRect: MKMapRect { Self.shadedRect }
+    static let shadedRect: MKMapRect = {
         let top = MKMapPoint(CLLocationCoordinate2D(latitude: latitudeLimit, longitude: 0)).y
         let bottom = MKMapPoint(CLLocationCoordinate2D(latitude: -latitudeLimit, longitude: 0)).y
         return MKMapRect(x: 0, y: top, width: MKMapRect.world.width, height: bottom - top)
@@ -55,10 +61,19 @@ final class WindOverlay: NSObject, MKOverlay {
     }
 
     private static func render(_ field: WindField) -> CGImage? {
+        let knots = 3600.0 / 1852.0
+        return shade { latitude, longitude in
+            let (u, v) = field.wind(latitude: latitude, longitude: longitude)
+            return palette[min(200, Int((u * u + v * v).squareRoot() * knots))]
+        }
+    }
+
+    /// The world's image, a colour per pixel (RGBA, not premultiplied),
+    /// rows of Mercator: faded out near its edge.
+    static func shade(_ color: (_ latitude: Double, _ longitude: Double) -> (UInt8, UInt8, UInt8, UInt8)) -> CGImage? {
         let width = columns, height = rows
         var pixels = [UInt8](repeating: 0, count: width * height * 4)
         let world = MKMapRect.world
-        let knots = 3600.0 / 1852.0
         for row in 0..<height {
             // Bitmap rows run from the bottom of the drawn rectangle up.
             let y = world.maxY - (Double(row) + 0.5) / Double(height) * world.height
@@ -68,15 +83,14 @@ final class WindOverlay: NSObject, MKOverlay {
             let fade = min(1, max(0, (84.5 - abs(latitude)) / 4.5))
             for column in 0..<width {
                 let longitude = -180 + (Double(column) + 0.5) * 360 / Double(width)
-                let (u, v) = field.wind(latitude: latitude, longitude: longitude)
-                let speed = (u * u + v * v).squareRoot() * knots
-                let (r, g, b, a) = palette[min(200, Int(speed))]
+                let (r, g, b, a) = color(latitude, longitude)
                 let k = (row * width + column) * 4
                 // Premultiplied.
-                pixels[k] = UInt8(Double(r) * fade)
-                pixels[k + 1] = UInt8(Double(g) * fade)
-                pixels[k + 2] = UInt8(Double(b) * fade)
-                pixels[k + 3] = UInt8(Double(a) * fade)
+                let alpha = Double(a) / 255 * fade
+                pixels[k] = UInt8(Double(r) * alpha)
+                pixels[k + 1] = UInt8(Double(g) * alpha)
+                pixels[k + 2] = UInt8(Double(b) * alpha)
+                pixels[k + 3] = UInt8(255 * alpha)
             }
         }
         guard let provider = CGDataProvider(data: Data(pixels) as CFData) else { return nil }
@@ -91,7 +105,7 @@ final class WindOverlay: NSObject, MKOverlay {
 
 final class WindRenderer: MKOverlayRenderer {
     override func draw(_ mapRect: MKMapRect, zoomScale: MKZoomScale, in context: CGContext) {
-        guard let image = (overlay as? WindOverlay)?.image else { return }
+        guard let image = (overlay as? ShadedOverlay)?.image else { return }
         let world = MKMapRect.world
         let area = mapRect.intersection(overlay.boundingMapRect)
         guard !area.isNull, !area.isEmpty else { return }
@@ -319,8 +333,9 @@ extension GlobeView.Coordinator {
     /// The shading and particles of a wind field, nil to remove them.
     func syncWind(_ field: WindField?, opacity: Double, on map: MKMapView) {
         windOpacity = opacity
-        if let windOverlay, let renderer = map.renderer(for: windOverlay), renderer.alpha != opacity {
-            renderer.alpha = opacity
+        let shaded = shadesWind ? opacity : 0
+        if let windOverlay, let renderer = map.renderer(for: windOverlay), renderer.alpha != shaded {
+            renderer.alpha = shaded
             renderer.setNeedsDisplay()
         }
         let changed = field?.step != windField?.step || field?.hPa != windField?.hPa

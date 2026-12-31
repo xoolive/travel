@@ -65,6 +65,11 @@ struct GlobeView: NSViewRepresentable {
     var wind: WindField?
     /// Opacity of the wind shading, 0 to 1.
     var windOpacity = 0.3
+    /// A level's temperature or contrails, shaded instead of the wind's speed.
+    var atmosphere: AtmosphereField?
+    var atmosphereShading: AtmosphereShading?
+    /// Overall propulsion efficiency of the contrails' criterion.
+    var contrailEfficiency = 0.3
     /// The trips of the history filter, all at once.
     var historyMap: HistoryMap?
     /// Radio navigation aids, when the layer is on.
@@ -179,7 +184,9 @@ struct GlobeView: NSViewRepresentable {
         coordinator.syncReceivers(receivers, on: map)
         coordinator.syncMine(mineID, route: route, note: mineNote, centerline: centerline, on: map)
         coordinator.syncAurora(aurora, on: map)
+        coordinator.shadesWind = atmosphereShading == nil
         coordinator.syncWind(wind, opacity: windOpacity, on: map)
+        coordinator.syncAtmosphere(atmosphere, shading: atmosphereShading, efficiency: contrailEfficiency, on: map)
         coordinator.syncHistoryMap(historyMap, on: map)
         coordinator.refreshIcons(on: map)
     }
@@ -248,6 +255,10 @@ struct GlobeView: NSViewRepresentable {
         var windOverlay: WindOverlay?
         var windOpacity = 0.3
         var windParticles: WindParticles?
+        var atmosphereOverlay: AtmosphereOverlay?
+        var atmosphereRequested: (step: GFS.Step, hPa: Int, shading: AtmosphereShading, efficiency: Double)?
+        /// The wind's speed is not shaded under another shading.
+        var shadesWind = true
         var historyMapOverlay: HistoryMapOverlay?
         var historyGroundOverlays: [HistoryGroundOverlay] = []
         weak var trackedMap: MKMapView?
@@ -532,6 +543,11 @@ struct GlobeView: NSViewRepresentable {
         func mapView(_ mapView: MKMapView, rendererFor overlay: MKOverlay) -> MKOverlayRenderer {
             if overlay is AuroraOverlay { return AuroraRenderer(overlay: overlay) }
             if overlay is WindOverlay {
+                let renderer = WindRenderer(overlay: overlay)
+                renderer.alpha = shadesWind ? windOpacity : 0
+                return renderer
+            }
+            if overlay is AtmosphereOverlay {
                 let renderer = WindRenderer(overlay: overlay)
                 renderer.alpha = windOpacity
                 return renderer
