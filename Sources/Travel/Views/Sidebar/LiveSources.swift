@@ -297,6 +297,20 @@ struct LiveSourceEditor: View {
             case .receiver:
                 Form {
                     TextField("Name", text: $source.name, prompt: Text(source.device?.model ?? "Receiver"))
+                    if let driver = state.driver(of: source), ["rtlsdr", "airspy"].contains(driver) {
+                        let supported = SdrSettings.biasTeeDrivers.contains(driver)
+                        Toggle("Bias tee", isOn: Binding(
+                            get: { supported && source.sdr?.biasTee == true },
+                            set: { on in
+                                var settings = source.sdr ?? SdrSettings()
+                                settings.biasTee = on ? true : nil
+                                source.sdr = settings
+                            }))
+                        .disabled(!supported)
+                        .help(supported
+                              ? "Puts DC voltage on the antenna connector, to power an LNA or an active antenna. Off unless one needs it: it can damage equipment that does not expect it. Applies when the receiver is opened."
+                              : "Not yet for an Airspy: desperado's next version switches it on")
+                    }
                 }
                 Text("Receivers are listed while they are plugged in, and recognised again by their serial number.")
                     .font(.caption)

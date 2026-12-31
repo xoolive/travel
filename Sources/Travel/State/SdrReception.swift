@@ -350,13 +350,16 @@ extension AppState {
         guard let device = receiver(for: source), let driver = device.sdr?.driver,
               driver == "rtlsdr" || driver == "airspy" else { return nil }
         let same = usb.receivers.filter { $0.sdr?.driver == driver }.sorted { $0.locationID < $1.locationID }
+        // Power on the antenna connector, when asked (and the driver's
+        // library switches it on).
+        let biasTee = source.sdr?.biasTee == true && SdrSettings.biasTeeDrivers.contains(driver)
         if driver == "rtlsdr", let serial = device.serial, !serial.isEmpty,
            same.filter({ $0.serial == serial }).count == 1,
            let encoded = serial.addingPercentEncoding(withAllowedCharacters: .alphanumerics) {
-            return ("rtlsdr://?serial=\(encoded)", driver)
+            return ("rtlsdr://?serial=\(encoded)" + (biasTee ? "&bias_tee=1" : ""), driver)
         }
         let index = same.firstIndex { $0.locationID == device.locationID } ?? 0
-        return ("\(driver)://\(index)", driver)
+        return ("\(driver)://\(index)" + (biasTee ? "?bias_tee=1" : ""), driver)
     }
 
     func reportSdr(_ name: String, _ message: String) {

@@ -128,6 +128,13 @@ struct SdrSettings: Codable, Hashable {
     var vdl2: [UInt32]?
     /// Interrogations decoded here also published on Redis (`uplink1030`).
     var publishUplink: Bool?
+    /// DC voltage on the antenna connector, for an LNA or an active
+    /// antenna; off unless asked. Applied when the device is opened.
+    var biasTee: Bool?
+
+    /// Drivers whose bias tee Travel's libraries switch on. desperado 0.6
+    /// ignores it for an Airspy (fixed in its next version).
+    static let biasTeeDrivers: Set<String> = ["rtlsdr"]
 }
 
 extension LiveSource {
