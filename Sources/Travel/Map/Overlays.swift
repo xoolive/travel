@@ -286,25 +286,29 @@ extension GlobeView.Coordinator {
         return result
     }
 
-    /// A radar's dish on its pedestal, the bowl turned up and to the
-    /// right (a bar for the SSR's array along its rim read as a slashed
-    /// symbol at this size), turned by `tilt` degrees (negative: towards
-    /// the horizon), the whole scaled and centred in `rect`.
-    static func drawRadarGlyph(in rect: NSRect, color: NSColor, tilt: Double = -15) {
-        // The bowl, in a unit square: its rim, and its back behind it.
+    /// A radar's dish on its pedestal (a bar for the SSR's array along its
+    /// rim read as a slashed symbol at this size): the bowl `depth` deep
+    /// behind its rim (in rims), turned `tilt` degrees from facing up and
+    /// to the right (negative: towards the horizon), its mast down from
+    /// the back of the bowl; the whole scaled and centred in `rect`.
+    static func drawRadarGlyph(in rect: NSRect, color: NSColor, tilt: Double = -15, depth: Double = 0.55) {
+        // The rim, 45° up to the left, in a unit frame; the bowl's back
+        // behind it, along the rim's normal.
+        let angle = (135 + tilt) * .pi / 180
+        let along = CGVector(dx: cos(angle), dy: sin(angle))
+        let back = CGVector(dx: -along.dy, dy: along.dx)
+        func at(_ u: Double, _ v: Double) -> NSPoint {
+            NSPoint(x: along.dx * u + back.dx * v, y: along.dy * u + back.dy * v)
+        }
         let bowl = NSBezierPath()
-        bowl.move(to: NSPoint(x: 0.04, y: 0.98))
-        bowl.line(to: NSPoint(x: 0.96, y: 0.30))
-        bowl.curve(to: NSPoint(x: 0.04, y: 0.98), controlPoint1: NSPoint(x: 0.50, y: -0.02), controlPoint2: NSPoint(x: -0.10, y: 0.40))
+        bowl.move(to: at(0.5, 0))
+        bowl.curve(to: at(-0.5, 0), controlPoint1: at(0.5, depth * 4 / 3), controlPoint2: at(-0.5, depth * 4 / 3))
         bowl.close()
-        let turn = NSAffineTransform()
-        turn.translateX(by: 0.42, yBy: 0.52)
-        turn.rotate(byDegrees: tilt)
-        turn.translateX(by: -0.42, yBy: -0.52)
-        bowl.transform(using: turn as AffineTransform)
-        // Mast and base.
-        let stand = NSBezierPath(rect: NSRect(x: 0.36, y: 0.08, width: 0.11, height: 0.34))
-        stand.append(NSBezierPath(roundedRect: NSRect(x: 0.14, y: 0.0, width: 0.55, height: 0.09), xRadius: 0.03, yRadius: 0.03))
+        // The mast from the back of the bowl, the base under it.
+        let apex = at(0, depth * 0.9)
+        let foot = apex.y - 0.42
+        let stand = NSBezierPath(rect: NSRect(x: apex.x - 0.055, y: foot + 0.06, width: 0.11, height: apex.y - foot - 0.06))
+        stand.append(NSBezierPath(roundedRect: NSRect(x: apex.x - 0.27, y: foot, width: 0.54, height: 0.09), xRadius: 0.03, yRadius: 0.03))
         let all = NSBezierPath()
         all.append(bowl)
         all.append(stand)

@@ -764,7 +764,7 @@ final class AppState {
         var airports = true
         var receivers = UserDefaults.standard.object(forKey: "map.receivers") as? Bool ?? true
         /// Secondary radars heard interrogating.
-        var radars = UserDefaults.standard.object(forKey: "map.radars") as? Bool ?? true
+        var radars = UserDefaults.standard.object(forKey: "map.radars") as? Bool ?? false
     }
 
     var mapLayers = MapLayers() {
