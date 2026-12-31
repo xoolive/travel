@@ -967,6 +967,11 @@ final class AppState {
                 endActivity(beginActivity(url.lastPathComponent), error: error.localizedDescription)
                 continue
             }
+            // Tuned to a localizer's channel: that localizer.
+            if Self.isLocalizerCapture(capture) {
+                decodeLocalizer(capture)
+                continue
+            }
             guard capture.band == .vor else {
                 let activity = beginActivity(url.lastPathComponent)
                 endActivity(activity, error: String(format: "%@: %@ recording at %.3f MHz, not decodable in Travel yet",
@@ -2195,10 +2200,13 @@ final class AppState {
         // Radials decoded by voracious, not aircraft.
         let vors = dropped.filter(Voracious.isOutput)
         if !vors.isEmpty { addVorSessions(vors) }
+        // A localizer's frames, decoded by voracious.
+        let localizers = dropped.filter(Self.isLocalizerOutput)
+        if !localizers.isEmpty { addLocalizerOutputs(localizers) }
         // Radio recordings (I/Q, audio): decoded here.
         let captures = dropped.filter(RadioCapture.isCapture)
         if !captures.isEmpty { decodeCaptures(captures) }
-        let urls = dropped.filter { !Voracious.isOutput($0) && !RadioCapture.isCapture($0) }
+        let urls = dropped.filter { !Voracious.isOutput($0) && !Self.isLocalizerOutput($0) && !RadioCapture.isCapture($0) }
         guard !urls.isEmpty else { return }
         addRecordings(urls)
     }

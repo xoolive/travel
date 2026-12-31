@@ -6,6 +6,9 @@ import SwiftUI
 struct LocalizerCard: View {
     let localizer: Localizer
     var reading: LocalizerReading?
+    /// Every frame kept, and a way to the first one.
+    var frames: [LocalizerReading] = []
+    var seek: ((Double) -> Void)?
     var receivers: [(id: UUID, name: String, plugged: Bool, receiving: Bool)] = []
     var receive: (UUID) -> Void = { _ in }
     var stopReceiving: (UUID) -> Void = { _ in }
@@ -62,9 +65,21 @@ struct LocalizerCard: View {
             if let reading {
                 readingView(reading)
             } else {
-                Text("Nothing received")
+                Text(frames.isEmpty ? "Nothing received" : "No frame at this time")
                     .font(.callout)
                     .foregroundStyle(.secondary)
+            }
+            if let first = frames.first, let last = frames.last {
+                HStack {
+                    Text("\(frames.count) frame\(frames.count == 1 ? "" : "s") · \(Self.clock(first.time - first.window))–\(Self.clock(last.time))")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if let seek {
+                        Button("Go to") { seek(first.time - first.window) }
+                            .controlSize(.small)
+                    }
+                }
             }
         }
         .padding(14)
@@ -92,6 +107,11 @@ struct LocalizerCard: View {
             Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits)) + "Z")
             .font(.caption.monospacedDigit())
             .foregroundStyle(.secondary)
+    }
+
+    private static func clock(_ time: Double) -> String {
+        Date(timeIntervalSince1970: time).formatted(
+            Date.FormatStyle(timeZone: .gmt).hour(.twoDigits(amPM: .omitted)).minute(.twoDigits).second(.twoDigits)) + "Z"
     }
 
     private func sideText(_ reading: LocalizerReading) -> String {

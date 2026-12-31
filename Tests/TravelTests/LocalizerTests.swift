@@ -1,3 +1,4 @@
+import Foundation
 import Testing
 @testable import Travel
 
@@ -31,5 +32,17 @@ struct LocalizerTests {
         guard case let .side(from, to) = beyond.shape else { Issue.record("no side"); return }
         #expect(abs(from - (75.875 - localizer.halfSector)) < 1e-6 && abs(to - (75.875 - 35)) < 1e-6)
         #expect(LocalizerCone(localizer, reading: .init(time: 0, ddm: 0.3, side: .unknown, valid: false)).shape == nil)
+    }
+
+    @Test func channels() {
+        #expect(Localizer.isChannel(109.30) && Localizer.isChannel(111.755) && Localizer.isChannel(108.15))
+        #expect(!Localizer.isChannel(113.60) && !Localizer.isChannel(108.20) && !Localizer.isChannel(117.95))
+    }
+
+    @Test func voraciousLine() {
+        let line = #"{"timestamp":1774843936.1,"frequency_mhz":109.3,"ddm":-0.202,"ddm_estimated":false,"side":"Right","valid":true,"signal_quality":{"snr_90hz_db":20,"snr_150hz_db":18,"ddm_std":0.004}}"#
+        let json = try! JSONSerialization.jsonObject(with: Data(line.utf8)) as! [String: Any]
+        let reading = LocalizerReading(json: json)
+        #expect(reading?.side == .right && reading?.ddm == -0.202 && reading?.ddmSpread == 0.004)
     }
 }

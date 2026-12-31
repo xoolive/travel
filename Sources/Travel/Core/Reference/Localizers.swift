@@ -49,6 +49,27 @@ struct Localizer: Sendable, Equatable, Identifiable {
                          position: LatLon(latitude: lat, longitude: lon), frequency: frequency / 100, course: course)
     }
 
+    /// 108.10–111.95 MHz with an odd tenth: a localizer's channel (the
+    /// even ones are VORs).
+    static func isChannel(_ mhz: Double) -> Bool {
+        let tenths = Int((mhz * 10).rounded(.down))
+        return mhz >= 108.09 && mhz < 112 && tenths % 2 == 1
+    }
+
+    /// Every localizer on a frequency, nearest `near` first.
+    static func on(_ mhz: Double, near: LatLon?) -> [Localizer] {
+        lock.lock()
+        if loaded == nil { loaded = read() }
+        let all = (loaded ?? [:]).values.joined().filter { abs($0.frequency - mhz) < 0.006 }
+        lock.unlock()
+        let sorted = near.map { here in all.sorted { Geo.distance($0.position, here) < Geo.distance($1.position, here) } } ?? Array(all)
+        return sorted.map { localizer in
+            var localizer = localizer
+            localizer.threshold = Runways.byAirport[localizer.airport]?.first { $0.name == localizer.runway }?.position
+            return localizer
+        }
+    }
+
     private static let lock = NSLock()
     nonisolated(unsafe) private static var loaded: [String: [Localizer]]?
 
@@ -104,6 +125,41 @@ struct LocalizerReading: Sendable, Equatable {
     var estimated: Bool = false
     /// Spread of the DDM over the frame (DDM units).
     var ddmSpread: Double?
+}
+
+extension LocalizerReading {
+    /// A line voracious writes for a localizer (`IlsFrame`); nil for
+    /// anything else.
+    init?(json: [String: Any]) {
+        guard let time = json["timestamp"] as? Double, let ddm = json["ddm"] as? Double else { return nil }
+        let side: Side = switch json["side"] as? String {
+        case "Left": .left
+        case "Right": .right
+        case "OnCourse": .onCourse
+        default: .unknown
+        }
+        let quality = json["signal_quality"] as? [String: Any]
+        self.init(time: time, window: 1, ddm: ddm, side: side, valid: json["valid"] as? Bool ?? true,
+                  estimated: json["ddm_estimated"] as? Bool ?? false, ddmSpread: quality?["ddm_std"] as? Double)
+    }
+
+    /// A file of such lines: the frequency and the frames; nil when it
+    /// is not one (its first line tells).
+    static func read(_ url: URL) -> (frequency: Double, readings: [LocalizerReading])? {
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else { return nil }
+        var frequency: Double?
+        var readings: [LocalizerReading] = []
+        for line in text.split(whereSeparator: \.isNewline) {
+            guard let json = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                  let reading = LocalizerReading(json: json) else {
+                if readings.isEmpty { return nil } else { continue }
+            }
+            frequency = frequency ?? json["frequency_mhz"] as? Double
+            readings.append(reading)
+        }
+        guard let frequency, !readings.isEmpty else { return nil }
+        return (frequency, readings.sorted { $0.time < $1.time })
+    }
 }
 
 extension Array where Element == LocalizerReading {

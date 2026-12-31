@@ -52,6 +52,11 @@ struct ContentView: View {
                         LocalizerCard(
                             localizer: localizer,
                             reading: state.localizerReadings[localizer.id]?.reading(at: state.replayTime),
+                            frames: state.localizerReadings[localizer.id] ?? [],
+                            seek: state.replayTime == nil ? nil : { time in
+                                state.isPlaying = false
+                                state.seek(to: time)
+                            },
                             receivers: state.sdrSources.map { entry in
                                 (entry.source.id, entry.source.name, entry.plugged,
                                  state.isReceivingLocalizer(localizer, on: entry.source.id))
