@@ -289,8 +289,8 @@ extension GlobeView.Coordinator {
     /// A radar's dish on its pedestal (a bar for the SSR's array along its
     /// rim read as a slashed symbol at this size): the bowl `depth` deep
     /// behind its rim (in rims), turned `tilt` degrees from facing up and
-    /// to the right (positive: towards the sky), its mast down from
-    /// the back of the bowl; the whole scaled and centred in `rect`.
+    /// to the right (positive: towards the sky), its mast under the
+    /// middle of the bowl; the whole scaled and centred in `rect`.
     static func drawRadarGlyph(in rect: NSRect, color: NSColor, tilt: Double = 15, depth: Double = 0.55) {
         // The rim, 45° up to the left, in a unit frame; the bowl's back
         // behind it, along the rim's normal.
@@ -304,11 +304,12 @@ extension GlobeView.Coordinator {
         bowl.move(to: at(0.5, 0))
         bowl.curve(to: at(-0.5, 0), controlPoint1: at(0.5, depth * 4 / 3), controlPoint2: at(-0.5, depth * 4 / 3))
         bowl.close()
-        // The mast from the back of the bowl, the base under it.
-        let apex = at(0, depth * 0.9)
-        let foot = apex.y - 0.42
-        let stand = NSBezierPath(rect: NSRect(x: apex.x - 0.055, y: foot + 0.06, width: 0.11, height: apex.y - foot - 0.06))
-        stand.append(NSBezierPath(roundedRect: NSRect(x: apex.x - 0.27, y: foot, width: 0.54, height: 0.09), xRadius: 0.03, yRadius: 0.03))
+        // The mast under the middle of the bowl (it would seem to topple
+        // from its back), the base centred under it.
+        let dish = bowl.bounds
+        let foot = dish.minY - 0.30
+        let stand = NSBezierPath(rect: NSRect(x: dish.midX - 0.055, y: foot + 0.06, width: 0.11, height: dish.midY - foot - 0.06))
+        stand.append(NSBezierPath(roundedRect: NSRect(x: dish.midX - 0.27, y: foot, width: 0.54, height: 0.09), xRadius: 0.03, yRadius: 0.03))
         let all = NSBezierPath()
         all.append(bowl)
         all.append(stand)
