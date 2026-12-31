@@ -2329,6 +2329,8 @@ final class AppState {
             airframes.center = followedPosition()
             airframes.followed = Set([mineID, selectedID].compactMap { $0 })
             feed = airframes
+        case .digitraffic:
+            feed = DigitrafficFeed(onStatus: onStatus, onBatch: onBatch)
         case .flightradar24:
             let flightradar24 = Flightradar24Feed(source: source, onStatus: onStatus, onBatch: onBatch)
             flightradar24.targets = flightradar24Targets()

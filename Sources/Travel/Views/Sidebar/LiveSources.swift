@@ -164,6 +164,7 @@ struct LiveRow: View {
             let place = source.latitude != nil ? source.receiverPosition.map(CoordinatesText.format) : source.position
             return "Beast \(source.address)" + (place.map { " · \($0)" } ?? "")
         }
+        if source.service == .digitraffic { return "Digitraffic · ships around Finland" }
         if source.service == .flightradar24 { return "Flightradar24 live feed, every 10 s around your flights and the selected aircraft" }
         guard let device = source.device else { return "Redis \(source.address) · \(source.channels)" }
         let plugged = state.receiver(for: source)
@@ -225,11 +226,12 @@ struct LiveSourceEditor: View {
         case sero = "SeRo"
         case airframes = "Airframes.io"
         case flightradar24 = "Flightradar24"
+        case digitraffic = "Digitraffic"
 
         var id: String { rawValue }
 
         /// What can be added: receivers are listed as they are plugged in.
-        static let addable: [Mode] = [.redis, .beast, .sero, .airframes, .flightradar24]
+        static let addable: [Mode] = [.redis, .beast, .sero, .airframes, .flightradar24, .digitraffic]
     }
 
     @Bindable var state: AppState
@@ -270,7 +272,7 @@ struct LiveSourceEditor: View {
             _source = State(initialValue: source)
         }
         _mode = State(initialValue: source.service == .beast ? .beast : source.service == .sero ? .sero : source.service == .airframes ? .airframes
-            : source.service == .flightradar24 ? .flightradar24 : source.isDevice ? .receiver : .redis)
+            : source.service == .flightradar24 ? .flightradar24 : source.service == .digitraffic ? .digitraffic : source.isDevice ? .receiver : .redis)
     }
 
     var body: some View {
@@ -314,6 +316,10 @@ struct LiveSourceEditor: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
+            case .digitraffic:
+                Form {
+                    TextField("Name", text: $source.name, prompt: Text("Digitraffic"))
+                }
             case .flightradar24:
                 Form {
                     TextField("Name", text: $source.name, prompt: Text("Flightradar24"))
@@ -413,6 +419,7 @@ struct LiveSourceEditor: View {
                     && (source.latitude.map { abs($0) <= 90 } ?? true) && (source.longitude.map { abs($0) <= 180 } ?? true))
         case .airframes: true
         case .flightradar24: true
+        case .digitraffic: true
         case .sero: !(source.sensors ?? []).isEmpty && (hasSeroToken || !seroToken.isEmpty)
         }
     }
@@ -491,6 +498,12 @@ struct LiveSourceEditor: View {
             if saved.name.isEmpty { saved.name = "SeRo" }
             let typed = SeroFeed.cleaned(seroToken)
             if !typed.isEmpty { Keychain.write(typed, for: SeroFeed.tokenAccount) }
+        case .digitraffic:
+            saved.device = nil
+            saved.service = .digitraffic
+            saved.address = "meri.digitraffic.fi"
+            saved.channels = ""
+            if saved.name.isEmpty { saved.name = "Digitraffic" }
         case .flightradar24:
             saved.device = nil
             saved.service = .flightradar24

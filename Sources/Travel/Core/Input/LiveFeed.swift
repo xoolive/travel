@@ -85,6 +85,8 @@ struct LiveSource: Identifiable, Codable, Hashable {
         /// the selected aircraft; the account from fr24's configuration or
         /// the keychain.
         case flightradar24
+        /// Fintraffic's Digitraffic: ships around Finland (public MQTT).
+        case digitraffic
         /// A receiver of ADS-B in Beast format (`address`: ws://, tcp:// or
         /// udp://), decoded here by rs1090 with every other one (BeastHubClient).
         case beast
