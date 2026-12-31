@@ -286,38 +286,30 @@ extension GlobeView.Coordinator {
         return result
     }
 
-    /// A radar antenna seen from three quarters: the SSR's wide flat array
-    /// on top, the primary radar's curved reflector under it (a grid),
-    /// on a pedestal set to one side.
+    /// A radar's dish on its pedestal, the bowl turned up and to the
+    /// right (a bar for the SSR's array along its rim read as a slashed
+    /// symbol at this size).
     static func drawRadarGlyph(in rect: NSRect, color: NSColor) {
         func p(_ x: Double, _ y: Double) -> NSPoint { NSPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height) }
+        let line = max(1, rect.width / 9)
+        color.setStroke()
         color.setFill()
-        // The SSR array, past the reflector on both sides.
-        NSBezierPath(roundedRect: NSRect(origin: p(0.0, 0.84), size: NSSize(width: rect.width, height: 0.13 * rect.height)),
-                     xRadius: 0.5, yRadius: 0.5).fill()
-        // The reflector: its lower edge curved, deeper on the near side,
-        // cut in strips like its grid.
-        let reflector = NSBezierPath()
-        reflector.move(to: p(0.04, 0.78))
-        reflector.line(to: p(0.90, 0.78))
-        reflector.line(to: p(0.90, 0.64))
-        reflector.curve(to: p(0.12, 0.26), controlPoint1: p(0.62, 0.36), controlPoint2: p(0.30, 0.22))
-        reflector.line(to: p(0.04, 0.40))
-        reflector.close()
-        NSGraphicsContext.current?.saveGraphicsState()
-        reflector.addClip()
-        let strips = 4
-        let gap = 0.05
-        let width = (0.86 - gap * Double(strips - 1)) / Double(strips)
-        for k in 0..<strips {
-            let x = 0.04 + Double(k) * (width + gap)
-            NSBezierPath(rect: NSRect(origin: p(x, 0.0), size: NSSize(width: width * rect.width, height: rect.height))).fill()
-        }
-        NSGraphicsContext.current?.restoreGraphicsState()
-        // Pedestal on the far side, and its base.
-        NSBezierPath(rect: NSRect(origin: p(0.68, 0.10), size: NSSize(width: 0.2 * rect.width, height: 0.46 * rect.height))).fill()
-        NSBezierPath(roundedRect: NSRect(origin: p(0.48, 0.0), size: NSSize(width: 0.52 * rect.width, height: 0.11 * rect.height)),
-                     xRadius: 0.5, yRadius: 0.5).fill()
+        // Mast and base.
+        let mast = NSBezierPath()
+        mast.move(to: p(0.38, 0.40))
+        mast.line(to: p(0.42, 0.08))
+        mast.move(to: p(0.18, 0.06))
+        mast.line(to: p(0.66, 0.06))
+        mast.lineWidth = line
+        mast.lineCapStyle = .round
+        mast.stroke()
+        // The bowl: its rim, and its back curving behind it.
+        let bowl = NSBezierPath()
+        bowl.move(to: p(0.10, 0.80))
+        bowl.line(to: p(0.74, 0.28))
+        bowl.curve(to: p(0.10, 0.80), controlPoint1: p(0.40, 0.02), controlPoint2: p(-0.02, 0.36))
+        bowl.close()
+        bowl.fill()
     }
 
     /// The radar glyph for menus: a template, tinted by the system.
