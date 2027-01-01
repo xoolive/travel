@@ -609,6 +609,13 @@ final class AppState {
         } else {
             liveSources = LiveSource.defaults
         }
+        // Tokens and accounts kept once for all: now each source's own.
+        for (service, accounts) in [(LiveSource.Service.airframes, [AirframesFeed.tokenAccount]),
+                                    (.sero, [SeroFeed.tokenAccount]),
+                                    (.flightradar24, [Flightradar24Feed.credentialsAccount, Flightradar24Feed.tokenAccount])] {
+            let ids = liveSources.filter { $0.service == service }.map(\.id)
+            for account in accounts { Keychain.migrate(account, to: ids) }
+        }
         usb.onChange = { [weak self] in self?.adoptPluggedReceivers() }
         adoptPluggedReceivers()
         reloadOwnFlights()
@@ -702,6 +709,9 @@ final class AppState {
 
     /// What Flightradar24 is asked for: the user's flights in progress now
     /// (written to the data folder too), and the selected aircraft.
+    /// A live source being added or edited (its sheet open).
+    var sourceDraft: LiveSource?
+
     private func flightradar24Targets() -> [Flightradar24Target] {
         let now = Date().timeIntervalSince1970
         let live = liveDataset

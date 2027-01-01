@@ -105,6 +105,17 @@ extension ContentView {
             }
             state.atmosphereShading = shading
         }
+        // As File ▸ New Live Source… (⌘N); --edit-source <name>: as its
+        // row's edit button.
+        if options.contains("--new-source") {
+            try? await Task.sleep(for: .seconds(1))
+            state.sourceDraft = LiveSource.template
+        }
+        if let i = options.firstIndex(of: "--edit-source"), i + 1 < options.count,
+           let source = state.liveSources.first(where: { $0.name == options[i + 1] }) {
+            try? await Task.sleep(for: .seconds(1))
+            state.sourceDraft = source
+        }
         // As Go ▸ Go to… (⌘G) with this text: the first match.
         if let i = options.firstIndex(of: "--goto"), i + 1 < options.count,
            let airport = Airports.search(options[i + 1], limit: 1).first {

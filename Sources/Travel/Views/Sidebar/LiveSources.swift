@@ -252,16 +252,44 @@ struct LiveSourceEditor: View {
     enum Mode: String, CaseIterable, Identifiable {
         case receiver = "Receiver"
         case redis = "Redis"
-        case beast = "Beast"
-        case sero = "SeRo"
         case airframes = "Airframes.io"
         case flightradar24 = "Flightradar24"
+        case sero = "SeRo"
         case digitraffic = "Digitraffic"
+        case tcp = "TCP"
+        case websocket = "WebSocket"
+        case udp = "UDP"
 
         var id: String { rawValue }
 
-        /// What can be added: receivers are listed as they are plugged in.
-        static let addable: [Mode] = [.redis, .beast, .sero, .airframes, .flightradar24, .digitraffic]
+        static let services: [Mode] = [.airframes, .flightradar24, .sero, .digitraffic]
+        /// Beast receivers, by how they are reached (the sidebar's groups).
+        static let beast: [Mode] = [.tcp, .websocket, .udp]
+        /// One of each at most: their name is theirs.
+        static let unique: Set<Mode> = [.redis, .airframes, .digitraffic]
+
+        var scheme: String? {
+            switch self {
+            case .tcp: "tcp://"
+            case .websocket: "ws://"
+            case .udp: "udp://"
+            default: nil
+            }
+        }
+
+        init(_ source: LiveSource) {
+            if source.isDevice { self = .receiver; return }
+            switch source.service {
+            case .airframes: self = .airframes
+            case .flightradar24: self = .flightradar24
+            case .sero: self = .sero
+            case .digitraffic: self = .digitraffic
+            case .beast:
+                let address = source.address.trimmingCharacters(in: .whitespaces)
+                self = address.hasPrefix("ws://") || address.hasPrefix("wss://") ? .websocket : address.hasPrefix("udp://") ? .udp : .tcp
+            default: self = .redis
+            }
+        }
     }
 
     @Bindable var state: AppState
@@ -269,17 +297,16 @@ struct LiveSourceEditor: View {
     let isNew: Bool
     let onSave: (LiveSource) -> Void
     @State private var mode: Mode
-    /// Typed in, never read back: the saved one stays in the keychain.
+    /// A Beast receiver's address without its scheme (the mode's).
+    @State private var host = ""
+    /// Secrets typed in, never read back: the saved ones, each source's
+    /// own, stay in the keychain.
     @State private var token = ""
-    @State private var hasToken = Keychain.read(AirframesFeed.tokenAccount)?.isEmpty == false
     @State private var email = ""
     @State private var password = ""
-    @State private var hasAccount = Flightradar24Feed.hasCredentials
     enum PlacedBy { case airport, coordinates }
     /// How a Beast receiver's position is given.
     @State private var placedBy = PlacedBy.airport
-    @State private var seroToken = ""
-    @State private var hasSeroToken = Keychain.read(SeroFeed.tokenAccount)?.isEmpty == false
     @State private var seroSensors: [SeroSensor] = []
     @State private var seroLoading = false
     @State private var seroError: String?
@@ -290,152 +317,74 @@ struct LiveSourceEditor: View {
         var source = source
         // A new source is named after what is picked, unless given a name.
         if isNew { source.name = "" }
-        _source = State(initialValue: source)
-        self.isNew = isNew
-        self.onSave = onSave
-        _placedBy = State(initialValue: source.latitude != nil || CoordinatesText.parse(source.position ?? "") != nil ? .coordinates : .airport)
         if source.latitude == nil, let old = CoordinatesText.parse(source.position ?? "") {
             // Written "43.63, 1.37" before: now in their fields.
             source.latitude = old.latitude
             source.longitude = old.longitude
             source.position = nil
-            _source = State(initialValue: source)
         }
-        _mode = State(initialValue: source.service == .beast ? .beast : source.service == .sero ? .sero : source.service == .airframes ? .airframes
-            : source.service == .flightradar24 ? .flightradar24 : source.service == .digitraffic ? .digitraffic : source.isDevice ? .receiver : .redis)
+        _source = State(initialValue: source)
+        self.isNew = isNew
+        self.onSave = onSave
+        _placedBy = State(initialValue: source.latitude != nil ? .coordinates : .airport)
+        var mode = Mode(source)
+        if isNew {
+            let taken = Set(state.liveSources.map(Mode.init).filter(Mode.unique.contains))
+            if taken.contains(mode) { mode = .tcp }
+        } else if mode.scheme != nil {
+            let address = source.address.trimmingCharacters(in: .whitespaces)
+            // wss:// kept as typed: the mode's scheme is ws://.
+            _host = State(initialValue: address.hasPrefix("wss://") ? address
+                : String(address.drop { $0 != "/" }.drop { $0 == "/" }))
+        }
+        _mode = State(initialValue: mode)
+    }
+
+    /// What can be added: receivers are listed as they are plugged in,
+    /// Redis and Digitraffic once.
+    private var taken: Set<Mode> {
+        Set(state.liveSources.filter { $0.id != source.id }.map(Mode.init).filter(Mode.unique.contains))
+    }
+
+    /// Whether this source's secret is saved (editing it).
+    private func saved(_ account: String) -> Bool {
+        !isNew && Keychain.read(account, of: source.id)?.isEmpty == false
+    }
+
+    private func secretPrompt(_ account: String, _ otherwise: String) -> Text {
+        Text(saved(account) ? "Saved in the keychain" : otherwise)
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text(isNew ? "New Live Source" : source.isDevice ? "Rename Receiver" : "Edit Live Source")
+        VStack(alignment: .leading, spacing: 0) {
+            Text(isNew ? "New Live Source" : "Edit Live Source")
                 .font(.headline)
-            if isNew {
-                Picker("Kind", selection: $mode) {
-                    ForEach(Mode.addable) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                // Redis's address is no Beast receiver's: given back when Redis is picked again.
-                .onChange(of: mode) { _, mode in
-                    let redis = LiveSource.template.address
-                    if mode == .beast, source.address == redis { source.address = "" }
-                    if mode == .redis, source.address.isEmpty { source.address = redis }
-                }
-            }
-
-            switch mode {
-            case .receiver:
-                Form {
-                    TextField("Name", text: $source.name, prompt: Text(source.device?.model ?? "Receiver"))
-                    if let driver = state.driver(of: source), ["rtlsdr", "airspy"].contains(driver) {
-                        let supported = SdrSettings.biasTeeDrivers.contains(driver)
-                        Toggle("Bias tee", isOn: Binding(
-                            get: { supported && source.sdr?.biasTee == true },
-                            set: { on in
-                                var settings = source.sdr ?? SdrSettings()
-                                settings.biasTee = on ? true : nil
-                                source.sdr = settings
-                                // At once, on what it receives now.
-                                state.updateSdrSettings(source.id) { $0.biasTee = on ? true : nil }
-                            }))
-                        .disabled(!supported)
-                        .help(supported
-                              ? "Puts DC voltage on the antenna connector, to power an LNA or an active antenna. Off unless one needs it: it can damage equipment that does not expect it. Switched at once while receiving; off when the receiver is closed."
-                              : "Not for this receiver")
-                    }
-                }
-                Text("Receivers are listed while they are plugged in, and recognised again by their serial number.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            case .airframes:
-                Form {
-                    TextField("Name", text: $source.name, prompt: Text("Airframes.io"))
-                    SecureField("Token", text: $token, prompt: Text(hasToken ? "Saved in the keychain" : "Airframes.io API token"))
-                    TextField("Radius (km)", value: $source.radius, format: .number, prompt: Text("Everything"))
-                    Picker("Record", selection: Binding(get: { source.record ?? .kept }, set: { source.record = $0 })) {
-                        Text("Off").tag(LiveSource.Recording.off)
-                        Text("What the radius keeps").tag(LiveSource.Recording.kept)
-                        Text("Everything").tag(LiveSource.Recording.everything)
-                    }
-                }
-                Text("Messages from Airframes.io's websocket, decoded by datalink's library. The radius keeps only aircraft around the one followed (yours, else the selected one, else this Mac); empty keeps the whole world. Recordings go to \(History.displayFolder)/vdl2/<year>/<day>_airframes.jsonl. The token is kept in your login keychain; leave it empty to keep the saved one.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            case .digitraffic:
-                Form {
-                    TextField("Name", text: $source.name, prompt: Text("Digitraffic"))
-                }
-            case .flightradar24:
-                Form {
-                    TextField("Name", text: $source.name, prompt: Text("Flightradar24"))
-                    TextField("Email", text: $email, prompt: Text(hasAccount ? "Account already known" : "Flightradar24 account"))
-                    SecureField("Password", text: $password, prompt: Text(hasAccount ? "Account already known" : "Optional"))
-                }
-                Text("Flightradar24's live feed, asked every 10 s for your flights in progress (Flighty) and the selected aircraft, in a box around where each should be. Its positions only fill what is not heard here, with its delay taken off. Your flights' tracks are written to \(History.displayFolder)/flightradar24/, where the History finds them. The account comes from fr24's fr24.conf, else from what is typed here (kept in your login keychain); without one, fewer fields.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            case .beast:
-                Form {
-                    TextField("Name", text: $source.name, prompt: Text("Beast"))
-                    TextField("Address", text: $source.address, prompt: Text("tcp://host:30005"))
-                    Picker("Position", selection: $placedBy) {
-                        Text("Airport").tag(PlacedBy.airport)
-                        Text("Coordinates").tag(PlacedBy.coordinates)
-                    }
-                    .pickerStyle(.segmented)
-                    if placedBy == .airport {
-                        TextField("Airport", text: Binding(get: { source.position ?? "" }, set: { source.position = $0 }),
-                                  prompt: Text("LFBO"))
-                    } else {
-                        TextField("Latitude", value: $source.latitude, format: .number, prompt: Text("43.6293"))
-                        TextField("Longitude", value: $source.longitude, format: .number, prompt: Text("1.3678"))
-                        TextField("Altitude (m)", value: $source.altitude, format: .number, prompt: Text("Optional"))
-                    }
-                }
-                Text("ws://, tcp:// or udp://")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            case .sero:
-                Form {
-                    TextField("Name", text: $source.name, prompt: Text("SeRo"))
-                    SecureField("Token", text: $seroToken, prompt: Text(hasSeroToken ? "Saved in the keychain" : "SeRo Systems API token"))
-                }
-                HStack {
-                    Button("Load Sensors", action: loadSeroSensors)
-                        .disabled(seroLoading || (seroToken.isEmpty && !hasSeroToken))
-                    if seroLoading { ProgressView().controlSize(.small) }
-                    if let seroError { Text(seroError).font(.caption).foregroundStyle(.red).lineLimit(2) }
-                }
-                if !seroSensors.isEmpty {
-                    List(seroSensors, id: \.serial) { sensor in
-                        Toggle(isOn: Binding(
-                            get: { source.sensors?.contains(sensor.alias) ?? false },
-                            set: { on in
-                                var chosen = Set(source.sensors ?? [])
-                                if on { chosen.insert(sensor.alias) } else { chosen.remove(sensor.alias) }
-                                source.sensors = seroSensors.map(\.alias).filter(chosen.contains)
-                            })) {
-                            HStack {
-                                Text(sensor.alias.isEmpty ? String(sensor.serial) : sensor.alias)
-                                Spacer()
-                                Text(Self.lastSeen(sensor.lastSeen)).foregroundStyle(.secondary)
+                .padding([.horizontal, .top], 20)
+            Form {
+                Section {
+                    if isNew {
+                        Picker("Source", selection: $mode) {
+                            if !taken.contains(.redis) { Text(Mode.redis.rawValue).tag(Mode.redis) }
+                            Section("Services") {
+                                ForEach(Mode.services.filter { !taken.contains($0) }) { Text($0.rawValue).tag($0) }
+                            }
+                            Section("Beast receivers") {
+                                ForEach(Mode.beast) { Text($0.rawValue).tag($0) }
                             }
                         }
                     }
-                    .frame(height: min(240, CGFloat(seroSensors.count) * 28 + 12))
+                    if Mode.unique.contains(mode) || mode == .receiver {
+                        // Theirs alone: nothing to tell apart.
+                        LabeledContent("Name", value: mode == .receiver ? (source.device?.model ?? source.name) : mode.rawValue)
+                    } else {
+                        TextField("Name", text: $source.name, prompt: Text(mode.scheme == nil ? mode.rawValue : "Beast"))
+                    }
                 }
-            case .redis:
-                Form {
-                    TextField("Name", text: $source.name, prompt: Text("Redis"))
-                    TextField("Address", text: $source.address, prompt: Text("127.0.0.1:6379"))
-                    TextField("Channels", text: $source.channels, prompt: Text("jet1090 ship162"))
-                }
-                Text("Redis pub/sub channels carrying jet1090 or ship162 decoded JSON.")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                fields
             }
+            .formStyle(.grouped)
+            .scrollDisabled(true)
+            .fixedSize(horizontal: false, vertical: true)
 
             HStack {
                 Spacer()
@@ -445,35 +394,168 @@ struct LiveSourceEditor: View {
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canSave)
             }
+            .padding([.horizontal, .bottom], 20)
         }
-        .padding(20)
-        .frame(width: 400)
+        .frame(width: 460)
         // A SeRo source's sensors listed again, to change the choice.
         .task(id: mode) {
-            if mode == .sero, hasSeroToken, seroSensors.isEmpty { loadSeroSensors() }
+            if mode == .sero, saved(SeroFeed.tokenAccount), seroSensors.isEmpty { loadSeroSensors() }
         }
+    }
+
+    @ViewBuilder private var fields: some View {
+        switch mode {
+        case .receiver:
+            if let driver = state.driver(of: source), ["rtlsdr", "airspy"].contains(driver) {
+                let supported = SdrSettings.biasTeeDrivers.contains(driver)
+                Section {
+                    Toggle("Bias tee", isOn: Binding(
+                        get: { supported && source.sdr?.biasTee == true },
+                        set: { on in
+                            var settings = source.sdr ?? SdrSettings()
+                            settings.biasTee = on ? true : nil
+                            source.sdr = settings
+                            // At once, on what it receives now.
+                            state.updateSdrSettings(source.id) { $0.biasTee = on ? true : nil }
+                        }))
+                    .disabled(!supported)
+                    .help(supported
+                          ? "Puts DC voltage on the antenna connector, to power an LNA or an active antenna. Off unless one needs it: it can damage equipment that does not expect it. Switched at once while receiving; off when the receiver is closed."
+                          : "Not for this receiver")
+                }
+            }
+        case .redis:
+            Section {
+                TextField("Address", text: $source.address, prompt: Text("127.0.0.1:6379"))
+                TextField("Channels", text: $source.channels, prompt: Text("jet1090 ship162"))
+            } footer: {
+                footer("Pub/sub channels carrying jet1090 or ship162 decoded JSON.")
+            }
+        case .airframes:
+            Section {
+                SecureField("Token", text: $token, prompt: secretPrompt(AirframesFeed.tokenAccount, "Optional"))
+                TextField("Radius (km)", value: $source.radius, format: .number, prompt: Text("Everything"))
+                Picker("Record", selection: Binding(get: { source.record ?? .kept }, set: { source.record = $0 })) {
+                    Text("Off").tag(LiveSource.Recording.off)
+                    Text("What the radius keeps").tag(LiveSource.Recording.kept)
+                    Text("Everything").tag(LiveSource.Recording.everything)
+                }
+            } footer: {
+                footer("The radius keeps aircraft around the one followed (yours, else the selected one, else this Mac). Recordings go to \(History.displayFolder)/vdl2/.")
+            }
+        case .flightradar24:
+            Section {
+                TextField("Email", text: $email, prompt: Text(saved(Flightradar24Feed.credentialsAccount) ? "Saved in the keychain" : "Optional"))
+                SecureField("Password", text: $password, prompt: secretPrompt(Flightradar24Feed.credentialsAccount, "Optional"))
+            } footer: {
+                footer("Asked every 10 s for your flights in progress and the selected aircraft. Without an account, fr24's fr24.conf, else fewer fields.")
+            }
+        case .sero:
+            Section {
+                SecureField("Token", text: $token, prompt: secretPrompt(SeroFeed.tokenAccount, "Required"))
+                LabeledContent("Sensors") {
+                    HStack {
+                        if seroLoading { ProgressView().controlSize(.small) }
+                        Button("Load", action: loadSeroSensors)
+                            .disabled(seroLoading || (token.isEmpty && !saved(SeroFeed.tokenAccount)))
+                    }
+                }
+                if let seroError {
+                    Text(seroError).font(.caption).foregroundStyle(.red).lineLimit(2)
+                }
+                ForEach(seroSensors, id: \.serial) { sensor in
+                    Toggle(isOn: Binding(
+                        get: { source.sensors?.contains(sensor.alias) ?? false },
+                        set: { on in
+                            var chosen = Set(source.sensors ?? [])
+                            if on { chosen.insert(sensor.alias) } else { chosen.remove(sensor.alias) }
+                            source.sensors = seroSensors.map(\.alias).filter(chosen.contains)
+                        })) {
+                        LabeledContent(sensor.alias.isEmpty ? String(sensor.serial) : sensor.alias, value: Self.lastSeen(sensor.lastSeen))
+                    }
+                }
+            }
+        case .digitraffic:
+            Section {
+            } footer: {
+                footer("Ships around Finland, from Fintraffic's public broker.")
+            }
+        case .tcp, .websocket, .udp:
+            Section {
+                TextField("Address", text: $host, prompt: Text(mode == .websocket ? "host:8080" : "host:30005"))
+            } footer: {
+                if mode == .websocket { footer("ws:// unless wss:// is typed.") }
+            }
+            Section {
+                Picker("Position", selection: $placedBy) {
+                    Text("Airport").tag(PlacedBy.airport)
+                    Text("Coordinates").tag(PlacedBy.coordinates)
+                }
+                .pickerStyle(.segmented)
+                if placedBy == .airport {
+                    TextField("Airport", text: Binding(get: { source.position ?? "" }, set: { source.position = $0 }),
+                              prompt: Text("LFBO, Blagnac…"))
+                    // Completion: the airports matching what is typed, but
+                    // not once one is chosen.
+                    let typed = source.position?.trimmingCharacters(in: .whitespaces) ?? ""
+                    let matches = typed.isEmpty ? [] : Airports.search(typed, limit: 5)
+                    if !(matches.count == 1 && matches[0].icao == typed.uppercased()), !matches.contains(where: { $0.icao == typed }) {
+                        ForEach(matches) { airport in
+                            Button {
+                                source.position = airport.icao
+                            } label: {
+                                LabeledContent(airport.name) {
+                                    Text(airport.icao).monospaced()
+                                }
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                } else {
+                    TextField("Latitude", value: $source.latitude, format: .number, prompt: Text("43.6293"))
+                    TextField("Longitude", value: $source.longitude, format: .number, prompt: Text("1.3678"))
+                    TextField("Altitude (m)", value: $source.altitude, format: .number, prompt: Text("Optional"))
+                }
+            }
+        }
+    }
+
+    private func footer(_ text: String) -> some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(.secondary)
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// A Beast receiver's whole address: the mode's scheme unless typed.
+    private var beastAddress: String {
+        let typed = host.trimmingCharacters(in: .whitespaces)
+        return typed.contains("://") ? typed : (mode.scheme ?? "") + typed
     }
 
     private var canSave: Bool {
         switch mode {
         case .receiver: true
-        case .redis: !source.address.trimmingCharacters(in: .whitespaces).isEmpty
-        case .beast: ["ws://", "wss://", "tcp://", "udp://"].contains(where: source.address.trimmingCharacters(in: .whitespaces).hasPrefix)
-            && (placedBy == .airport
-                ? source.position?.trimmingCharacters(in: .whitespaces).isEmpty ?? true || BeastFeed.position(source.position) != nil
-                : (source.latitude == nil) == (source.longitude == nil)
-                    && (source.latitude.map { abs($0) <= 90 } ?? true) && (source.longitude.map { abs($0) <= 180 } ?? true))
-        case .airframes: true
+        case .redis: !source.address.trimmingCharacters(in: .whitespaces).isEmpty && !taken.contains(.redis)
+        case .tcp, .websocket, .udp:
+            !host.trimmingCharacters(in: .whitespaces).isEmpty
+                && ["ws://", "wss://", "tcp://", "udp://"].contains(where: beastAddress.hasPrefix)
+                && (placedBy == .airport
+                    ? source.position?.trimmingCharacters(in: .whitespaces).isEmpty ?? true || BeastFeed.position(source.position) != nil
+                    : (source.latitude == nil) == (source.longitude == nil)
+                        && (source.latitude.map { abs($0) <= 90 } ?? true) && (source.longitude.map { abs($0) <= 180 } ?? true))
+        case .airframes: !taken.contains(.airframes)
         case .flightradar24: true
-        case .digitraffic: true
-        case .sero: !(source.sensors ?? []).isEmpty && (hasSeroToken || !seroToken.isEmpty)
+        case .digitraffic: !taken.contains(.digitraffic)
+        case .sero: !(source.sensors ?? []).isEmpty && (saved(SeroFeed.tokenAccount) || !SeroFeed.cleaned(token).isEmpty)
         }
     }
 
-    /// The token typed, else the saved one.
+    /// The token typed, else this source's saved one.
     private var currentSeroToken: String {
-        let typed = SeroFeed.cleaned(seroToken)
-        return typed.isEmpty ? Keychain.read(SeroFeed.tokenAccount) ?? "" : typed
+        let typed = SeroFeed.cleaned(token)
+        return typed.isEmpty ? Keychain.read(SeroFeed.tokenAccount, of: source.id) ?? "" : typed
     }
 
     private func loadSeroSensors() {
@@ -486,9 +568,6 @@ struct LiveSourceEditor: View {
             switch result {
             case let .success(sensors):
                 seroSensors = sensors
-                // A token that works is kept, even before the source is added.
-                let typed = SeroFeed.cleaned(seroToken)
-                if !typed.isEmpty, Keychain.write(typed, for: SeroFeed.tokenAccount) { hasSeroToken = true }
                 if sensors.isEmpty { seroError = "No sensor for this token" }
             case let .failure(error):
                 seroError = "\(error)"
@@ -505,18 +584,20 @@ struct LiveSourceEditor: View {
     private func save() {
         var saved = source
         saved.name = saved.name.trimmingCharacters(in: .whitespaces)
+        if mode != .receiver {
+            saved.device = nil
+            saved.channels = mode == .redis ? saved.channels : ""
+        }
         switch mode {
         case .receiver:
-            if saved.name.isEmpty { saved.name = saved.device?.model ?? "Receiver" }
+            saved.name = saved.device?.model ?? saved.name
         case .redis:
-            saved.device = nil
             saved.service = nil
             saved.address = saved.address.trimmingCharacters(in: .whitespaces)
-            if saved.name.isEmpty { saved.name = "Redis" }
-        case .beast:
-            saved.device = nil
+            saved.name = "Redis"
+        case .tcp, .websocket, .udp:
             saved.service = .beast
-            saved.address = saved.address.trimmingCharacters(in: .whitespaces)
+            saved.address = beastAddress
             if placedBy == .airport {
                 let position = saved.position?.trimmingCharacters(in: .whitespaces).uppercased()
                 saved.position = position?.isEmpty == false ? position : nil
@@ -526,41 +607,32 @@ struct LiveSourceEditor: View {
             } else {
                 saved.position = nil
             }
-            saved.channels = ""
             if saved.name.isEmpty { saved.name = "Beast" }
         case .airframes:
-            saved.device = nil
             saved.service = .airframes
             saved.address = "airframes.io"
-            saved.channels = ""
-            if saved.name.isEmpty { saved.name = "Airframes.io" }
             let typed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !typed.isEmpty { Keychain.write(typed, for: AirframesFeed.tokenAccount) }
+            if !typed.isEmpty { Keychain.write(typed, AirframesFeed.tokenAccount, of: saved.id) }
+            saved.name = "Airframes.io"
         case .sero:
-            saved.device = nil
             saved.service = .sero
             saved.address = "secureadsb.com"
-            saved.channels = ""
             if saved.name.isEmpty { saved.name = "SeRo" }
-            let typed = SeroFeed.cleaned(seroToken)
-            if !typed.isEmpty { Keychain.write(typed, for: SeroFeed.tokenAccount) }
+            let typed = SeroFeed.cleaned(token)
+            if !typed.isEmpty { Keychain.write(typed, SeroFeed.tokenAccount, of: saved.id) }
         case .digitraffic:
-            saved.device = nil
             saved.service = .digitraffic
             saved.address = "meri.digitraffic.fi"
-            saved.channels = ""
-            if saved.name.isEmpty { saved.name = "Digitraffic" }
+            saved.name = "Digitraffic"
         case .flightradar24:
-            saved.device = nil
             saved.service = .flightradar24
             saved.address = "flightradar24.com"
-            saved.channels = ""
             if saved.name.isEmpty { saved.name = "Flightradar24" }
             let login = email.trimmingCharacters(in: .whitespacesAndNewlines)
             if !login.isEmpty, !password.isEmpty {
-                Keychain.write("\(login)\n\(password)", for: Flightradar24Feed.credentialsAccount)
+                Keychain.write("\(login)\n\(password)", Flightradar24Feed.credentialsAccount, of: saved.id)
                 // Another account: its own token.
-                Keychain.write("", for: Flightradar24Feed.tokenAccount)
+                Keychain.write("", Flightradar24Feed.tokenAccount, of: saved.id)
             }
         }
         onSave(saved)

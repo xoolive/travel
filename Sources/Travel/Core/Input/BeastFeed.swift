@@ -199,7 +199,7 @@ final class SeroFeed: LiveFeeding {
     }
 
     func start() {
-        guard let token = Keychain.read(Self.tokenAccount), !token.isEmpty else {
+        guard let uuid = UUID(uuidString: id), let token = Keychain.read(Self.tokenAccount, of: uuid), !token.isEmpty else {
             return onStatus(.failed("No SeRo token"))
         }
         guard !sensors.isEmpty else { return onStatus(.failed("No sensor chosen")) }

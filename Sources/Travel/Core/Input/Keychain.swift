@@ -7,6 +7,23 @@ import Security
 enum Keychain {
     static let service = "Travel"
 
+    /// A source's own secret (two SeRo sources, two accounts): its
+    /// account named with the source's id.
+    static func account(_ base: String, of id: UUID) -> String { "\(base) \(id.uuidString)" }
+
+    static func read(_ base: String, of id: UUID) -> String? { read(account(base, of: id)) }
+
+    @discardableResult
+    static func write(_ value: String, _ base: String, of id: UUID) -> Bool { write(value, for: account(base, of: id)) }
+
+    /// Secrets saved once for all sources (before they had their own):
+    /// given to each source of their kind, then removed.
+    static func migrate(_ base: String, to ids: [UUID]) {
+        guard !ids.isEmpty, let shared = read(base), !shared.isEmpty else { return }
+        for id in ids where read(base, of: id) == nil { write(shared, base, of: id) }
+        write("", for: base)
+    }
+
     static func read(_ account: String) -> String? {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

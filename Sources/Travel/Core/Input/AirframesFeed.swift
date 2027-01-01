@@ -57,12 +57,15 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
         set { lock.withLock { _followed = newValue } }
     }
 
+    private let id: UUID
+
     init(
         source: LiveSource,
         onStatus: @escaping @Sendable (LiveFeed.Status) -> Void,
         onBatch: @escaping @Sendable ([Series]) -> Void
     ) {
         name = source.name
+        id = source.id
         radius = max(0, source.radius ?? 0) * 1000
         recordMode = source.record ?? .kept
         self.onStatus = onStatus
@@ -104,7 +107,7 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
         attempt += 1
         let current = attempt
         // Without a token, as datalink does: the public feed.
-        let token = Keychain.read(Self.tokenAccount) ?? ""
+        let token = Keychain.read(Self.tokenAccount, of: id) ?? ""
         onStatus(.connecting)
         var request = URLRequest(url: Self.endpoint)
         request.setValue("https://app.airframes.io", forHTTPHeaderField: "Origin")

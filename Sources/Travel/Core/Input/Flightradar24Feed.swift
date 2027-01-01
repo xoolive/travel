@@ -63,6 +63,8 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
     }()
     private let lock = NSLock()
     private var _targets: [Flightradar24Target] = []
+    /// The source's, whose account and token are its own.
+    private let id: UUID
 
     // Touched only on `queue`.
     private var stopped = false
@@ -92,6 +94,7 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
         onStatus: @escaping @Sendable (LiveFeed.Status) -> Void,
         onBatch: @escaping @Sendable ([Series]) -> Void
     ) {
+        id = source.id
         self.onStatus = onStatus
         self.onBatch = onBatch
     }
@@ -99,7 +102,7 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
     func start() {
         queue.async { [weak self] in
             guard let self else { return }
-            self.token = Token.saved()
+            self.token = Token.saved(of: self.id)
             let timer = DispatchSource.makeTimerSource(queue: self.queue)
             timer.schedule(deadline: .now() + 1, repeating: Self.interval)
             timer.setEventHandler { [weak self] in self?.poll() }
@@ -160,7 +163,7 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
                 flights += try await request(box: box, filter: filter, selected: filter == nil ? known : [], token: token)
             } catch let error as FeedError where error == .unauthenticated {
                 queue.sync { self.token = nil }
-                Keychain.write("", for: Self.tokenAccount)
+                Keychain.write("", Self.tokenAccount, of: id)
                 failure = "Flightradar24 refused the token"
             } catch {
                 failure = error.localizedDescription
@@ -506,8 +509,8 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
         var expires: Double
 
         /// The token kept in the keychain, while valid for another hour.
-        static func saved() -> Token? {
-            guard let text = Keychain.read(Flightradar24Feed.tokenAccount),
+        static func saved(of id: UUID) -> Token? {
+            guard let text = Keychain.read(Flightradar24Feed.tokenAccount, of: id),
                   let object = try? JSONSerialization.jsonObject(with: Data(text.utf8)) as? [String: Any],
                   let access = object["access"] as? String, let expires = (object["expires"] as? NSNumber)?.doubleValue,
                   expires > Date().timeIntervalSince1970 + 3600
@@ -515,10 +518,10 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
             return Token(access: access, expires: expires)
         }
 
-        func save() {
+        func save(of id: UUID) {
             let object: [String: Any] = ["access": access, "expires": expires]
             if let data = try? JSONSerialization.data(withJSONObject: object), let text = String(data: data, encoding: .utf8) {
-                Keychain.write(text, for: Flightradar24Feed.tokenAccount)
+                Keychain.write(text, Flightradar24Feed.tokenAccount, of: id)
             }
         }
     }
@@ -526,8 +529,8 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
     /// Email and password: the keychain's, else fr24's configuration file
     /// (`~/Library/Application Support/fr24/fr24.conf` or
     /// `~/.config/fr24/fr24.conf`, `[global]` `username` and `password`).
-    static func credentials() -> (email: String, password: String)? {
-        if let text = Keychain.read(credentialsAccount) {
+    static func credentials(of id: UUID) -> (email: String, password: String)? {
+        if let text = Keychain.read(credentialsAccount, of: id) {
             let lines = text.split(separator: "\n", maxSplits: 1).map(String.init)
             if lines.count == 2, !lines[0].isEmpty, !lines[1].isEmpty { return (lines[0], lines[1]) }
         }
@@ -546,11 +549,11 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
         return nil
     }
 
-    static var hasCredentials: Bool { credentials() != nil }
+    static func hasCredentials(of id: UUID) -> Bool { credentials(of: id) != nil }
 
     /// Logs in, at most once per 15 minutes after a refusal; nil: anonymous.
     private func login() async -> Token? {
-        guard let (email, password) = Self.credentials() else { return nil }
+        guard let (email, password) = Self.credentials(of: id) else { return nil }
         let allowed = queue.sync { Date() >= self.nextLogin }
         guard allowed else { return nil }
         queue.sync { self.nextLogin = Date().addingTimeInterval(900) }
@@ -576,7 +579,7 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
         }
         let expires = (user["dateExpires"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970 + 86400
         let token = Token(access: access, expires: expires)
-        token.save()
+        token.save(of: id)
         queue.sync { self.token = token }
         return token
     }

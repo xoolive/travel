@@ -16,6 +16,8 @@ struct TravelApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button("New Live Source…") { delegate.state.sourceDraft = LiveSource.template }
+                    .keyboardShortcut("n")
                 Button("Open…") { chooseFiles(for: delegate.state) }
                     .keyboardShortcut("o")
             }

@@ -50,7 +50,6 @@ struct CloseButton: View {
 /// Selecting several recordings shows them together.
 struct SourceList: View {
     @Bindable var state: AppState
-    @State private var draft: LiveSource?
     @AppStorage("sidebar.live.expanded") private var liveExpanded = true
     @AppStorage("sidebar.recordings.expanded") private var recordingsExpanded = true
     /// The Beast groups folded, by name, separated by commas.
@@ -83,7 +82,7 @@ struct SourceList: View {
                     .buttonStyle(.borderless)
                     .help(state.isRecordingLive ? "Stop recording" : "Record the receivers (Parquet, \(History.displayFolder)/parquet)")
                     Button {
-                        draft = LiveSource.template
+                        state.sourceDraft = LiveSource.template
                     } label: {
                         Image(systemName: "plus")
                     }
@@ -94,7 +93,7 @@ struct SourceList: View {
                 if liveExpanded {
                 let ungrouped = state.shownLiveSources.filter { BeastGroup(of: $0) == nil }
                 ForEach(ungrouped) { source in
-                    LiveRow(state: state, source: source) { draft = source }
+                    LiveRow(state: state, source: source) { state.sourceDraft = source }
                         .tag(AppState.tag(source))
                 }
                 .onMove { state.moveLiveSources(ungrouped, from: $0, to: $1) }
@@ -104,7 +103,7 @@ struct SourceList: View {
                         BeastGroupRow(state: state, group: group, members: members, expanded: expandedBinding(group))
                         if !collapsedGroups.contains(group.rawValue) {
                             ForEach(members) { source in
-                                LiveRow(state: state, source: source) { draft = source }
+                                LiveRow(state: state, source: source) { state.sourceDraft = source }
                                     .tag(AppState.tag(source))
                                     .padding(.leading, 12)
                             }
@@ -158,7 +157,7 @@ struct SourceList: View {
         }
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
-        .sheet(item: $draft) { source in
+        .sheet(item: $state.sourceDraft) { source in
             LiveSourceEditor(
                 state: state,
                 source: source,
