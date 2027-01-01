@@ -21,9 +21,29 @@ extension AppState {
     }
 
     /// The day's bar; nothing read until an hour of it is clicked.
+    /// The bar spans from an hour before the first file to an hour after
+    /// the last, within the day.
     func open(_ day: ParquetDays.Day) {
         if openDay?.id != day.id { closeDay() }
         openDay = day
+        let starts = day.files.compactMap(ParquetDays.start(of:))
+        if let first = starts.min(), let last = starts.max() {
+            let from = max(day.start, first - 3600), to = min(day.start + 86_400, last + 600 + 3600)
+            dayZoom = to - from < 86_400 ? from...to : nil
+        }
+    }
+
+    /// The day before or after with files, its bar in place of this one.
+    func openDay(after forward: Bool) {
+        guard let current = openDay, let days = parquetDays else { return }
+        let next = forward ? days.filter { $0.start > current.start }.min { $0.start < $1.start }
+                           : days.filter { $0.start < current.start }.max { $0.start < $1.start }
+        if let next { open(next) }
+    }
+
+    func hasDay(after forward: Bool) -> Bool {
+        guard let current = openDay else { return false }
+        return (parquetDays ?? []).contains { forward ? $0.start > current.start : $0.start < current.start }
     }
 
     /// When a trip happened: its flight with half an hour around, else

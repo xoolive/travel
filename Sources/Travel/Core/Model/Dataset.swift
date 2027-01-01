@@ -39,7 +39,9 @@ final class Dataset {
     /// How long an aircraft stays listed after its last datalink message, s.
     static let datalinkTimeout = 900.0
 
-    let id = UUID()
+    /// The same for the parts of a whole (a receivers' day read as the
+    /// clock goes): the map stays where it is.
+    let id: UUID
     let name: String
     let isLive: Bool
 
@@ -67,7 +69,8 @@ final class Dataset {
     /// Where registrations and type codes of aircraft come from.
     private var database: AircraftDatabase?
 
-    init(name: String, isLive: Bool, database: AircraftDatabase?) {
+    init(name: String, isLive: Bool, database: AircraftDatabase?, id: UUID = UUID()) {
+        self.id = id
         self.name = name
         self.isLive = isLive
         self.database = database

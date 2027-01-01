@@ -52,14 +52,18 @@ enum ParquetDays {
         return formatter.date(from: stamp)?.timeIntervalSince1970
     }
 
+    /// jet1090 starts a file every 10 minutes.
+    static let fileLength = 600.0
+
     /// The files holding messages between two times: those starting
-    /// within, and the one before (it runs into the start).
+    /// within, and the one before when it runs into the start (not one
+    /// of hours before, the receiver stopped in between).
     static func files(from: Double, to: Double, in days: [Day]) -> [URL] {
         let all = days.filter { $0.start < to && $0.start + 86_400 > from - 3600 }
             .flatMap(\.files)
             .compactMap { url in start(of: url).map { (url, $0) } }
             .sorted { $0.1 < $1.1 }
-        let before = all.last { $0.1 <= from }
+        let before = all.last { $0.1 <= from }.flatMap { $0.1 + fileLength > from ? $0 : nil }
         return all.filter { $0.1 > from && $0.1 < to }.map(\.0) + (before.map { [$0.0] } ?? [])
     }
 

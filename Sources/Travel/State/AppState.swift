@@ -1711,6 +1711,9 @@ final class AppState {
     /// The selected aircraft with all its columns, over the files read.
     @ObservationIgnored private var dayDetail: (id: String, files: Set<URL>, series: [Series])?
     @ObservationIgnored private var dayTask: Task<Void, Never>?
+    /// The day's datasets are one for the map: it is not moved as the
+    /// clock reads on.
+    @ObservationIgnored private var dayDatasetID = UUID()
     @ObservationIgnored private var detailTask: Task<Void, Never>?
     /// Reading files of the day.
     var dayBusy = false
@@ -1767,10 +1770,35 @@ final class AppState {
         if let detail { parts.append(detail.series) }
         let series = RecordingLoader.combine(parts)
         guard !series.isEmpty, let day = openDay else { return }
-        let dataset = Dataset(name: day.id, isLive: false, database: database)
+        let first = dataset?.id != dayDatasetID
+        let dataset = Dataset(name: day.id, isLive: false, database: database, id: dayDatasetID)
         dataset.merge(series)
         show(dataset, keepingView: keepingView || pendingSeek == nil)
         dayWindow = dataset.start...max(dataset.end, dataset.start + 1)
+        if first { frameMiddle(of: series) }
+    }
+
+    /// The map onto where the aircraft were: the middle of their positions
+    /// (one per aircraft and minute), as far as nine in ten of them.
+    private func frameMiddle(of series: [Series]) {
+        var points: [LatLon] = []
+        for item in series where item.kind == .aircraft {
+            var minute = -1
+            for p in item.positions where Int(p.t / 60) != minute {
+                minute = Int(p.t / 60)
+                points.append(LatLon(latitude: p.latitude, longitude: p.longitude))
+            }
+        }
+        guard !points.isEmpty else { return }
+        var x = 0.0, y = 0.0, z = 0.0
+        for p in points {
+            let la = p.latitude * .pi / 180, lo = p.longitude * .pi / 180
+            x += cos(la) * cos(lo); y += cos(la) * sin(lo); z += sin(la)
+        }
+        let center = LatLon(latitude: atan2(z, (x * x + y * y).squareRoot()) * 180 / .pi, longitude: atan2(y, x) * 180 / .pi)
+        let distances = points.map { Geo.distance($0, center) }.sorted()
+        let reach = distances[min(distances.count - 1, distances.count * 9 / 10)]
+        requestedFocus = MapFocus(id: UUID(), center: center, extent: 2 * max(reach, 20_000), frame: true)
     }
 
     /// The aircraft selected, with every column (reception, Comm-B),
@@ -1805,6 +1833,7 @@ final class AppState {
         detailTask = nil
         dayParts = [:]
         dayDetail = nil
+        dayDatasetID = UUID()
         dayBusy = false
         openDay = nil
         dayWindow = nil

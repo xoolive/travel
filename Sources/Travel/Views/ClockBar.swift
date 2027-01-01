@@ -12,7 +12,7 @@ private let utcFormatter: DateFormatter = {
 struct ClockBar: View {
     @Bindable var state: AppState
 
-    private static let speeds: [Double] = [1, 10, 60, 300, 1000]
+    static let speeds: [Double] = [1, 10, 60, 300, 1000]
 
     var body: some View {
         HStack(spacing: 14) {
