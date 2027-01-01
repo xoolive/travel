@@ -93,6 +93,29 @@ import Testing
         }
     }
 
+    /// TRAVEL_MEMORY=file.parquet: what its messages take in memory once
+    /// in a dataset (as received live: every column).
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAVEL_MEMORY"] != nil))
+    @MainActor func memory() throws {
+        func footprint() -> Double {
+            var info = task_vm_info_data_t()
+            var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<natural_t>.size)
+            _ = withUnsafeMutablePointer(to: &info) {
+                $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+            }
+            return Double(info.phys_footprint) / 1e6
+        }
+        let url = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TRAVEL_MEMORY"]!)
+        let before = footprint()
+        let dataset = Dataset(name: "bench", isLive: true, database: nil)
+        dataset.merge(try RecordingLoader.load([url], fill: false) { _ in })
+        let after = footprint()
+        let series = dataset.series
+        let activity = series.map(\.activity.count).reduce(0, +)
+        let positions = series.map(\.positions.count).reduce(0, +)
+        print("MEMORY \(url.lastPathComponent): \(String(format: "%.0f", after - before)) MB, \(series.count) series, \(activity) messages, \(positions) positions")
+    }
+
     /// TRAVEL_ALTERNATE="A:B": a load of each to warm up, then A B A B…
     /// five times each; then the stages of each, once.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAVEL_ALTERNATE"] != nil))
