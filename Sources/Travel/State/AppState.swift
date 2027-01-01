@@ -616,6 +616,12 @@ final class AppState {
             let ids = liveSources.filter { $0.service == service }.map(\.id)
             for account in accounts { Keychain.migrate(account, to: ids) }
         }
+        let live = Set(liveSources.map(\.id))
+        Keychain.prune(AirframesFeed.tokenAccount, live: live)
+        Keychain.prune(SeroFeed.tokenAccount, live: live)
+        Keychain.prune(Flightradar24Feed.credentialsAccount, live: live, companions: [Flightradar24Feed.tokenAccount]) {
+            String($0.split(separator: "\n").first ?? "")
+        }
         usb.onChange = { [weak self] in self?.adoptPluggedReceivers() }
         adoptPluggedReceivers()
         reloadOwnFlights()

@@ -369,8 +369,19 @@ struct LiveSourceEditor: View {
     /// when it was saved.
     private var reusable: [(id: UUID, name: String)] {
         guard let account = secretAccount, !saved(account) else { return [] }
-        return Keychain.saved(account).compactMap { entry in
-            guard entry.id != source.id else { return nil }
+        // The same secret once (a source made from another's account):
+        // a source's own before a removed one's.
+        let existing = Set(state.liveSources.map(\.id))
+        var seen = Set<String>()
+        let all = Keychain.saved(account).filter { $0.id != source.id }
+        let entries = (all.filter { existing.contains($0.id) } + all.filter { !existing.contains($0.id) })
+            .filter { entry in
+                Keychain.read(account, of: entry.id).map {
+                    // Flightradar24: one per email, the latest password.
+                    seen.insert(mode == .flightradar24 ? String($0.split(separator: "\n").first ?? "") : $0).inserted
+                } ?? false
+            }
+        return entries.compactMap { entry in
             if let other = state.liveSources.first(where: { $0.id == entry.id }) {
                 return (entry.id, "Same as \(other.name)")
             }
@@ -627,6 +638,9 @@ struct LiveSourceEditor: View {
         return RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date())
     }
 
+    /// The sources kept, this one included.
+    private var liveIDs: Set<UUID> { Set(state.liveSources.map(\.id) + [source.id]) }
+
     private func save() {
         var saved = source
         saved.name = saved.name.trimmingCharacters(in: .whitespaces)
@@ -658,14 +672,14 @@ struct LiveSourceEditor: View {
             saved.service = .airframes
             saved.address = "airframes.io"
             let typed = token.trimmingCharacters(in: .whitespacesAndNewlines)
-            if !typed.isEmpty { Keychain.write(typed, AirframesFeed.tokenAccount, of: saved.id) }
+            if !typed.isEmpty { Keychain.replace(typed, AirframesFeed.tokenAccount, of: saved.id, live: liveIDs) }
             saved.name = "Airframes.io"
         case .sero:
             saved.service = .sero
             saved.address = "secureadsb.com"
             if saved.name.isEmpty { saved.name = "SeRo" }
             let typed = SeroFeed.cleaned(token)
-            if !typed.isEmpty { Keychain.write(typed, SeroFeed.tokenAccount, of: saved.id) }
+            if !typed.isEmpty { Keychain.replace(typed, SeroFeed.tokenAccount, of: saved.id, live: liveIDs) }
         case .digitraffic:
             saved.service = .digitraffic
             saved.address = "meri.digitraffic.fi"
@@ -676,14 +690,16 @@ struct LiveSourceEditor: View {
             if saved.name.isEmpty { saved.name = "Flightradar24" }
             let login = email.trimmingCharacters(in: .whitespacesAndNewlines)
             if !login.isEmpty, !password.isEmpty {
-                Keychain.write("\(login)\n\(password)", Flightradar24Feed.credentialsAccount, of: saved.id)
+                Keychain.replace("\(login)\n\(password)", Flightradar24Feed.credentialsAccount, of: saved.id, live: liveIDs,
+                                 companions: [Flightradar24Feed.tokenAccount])
                 // Another account: its own token.
                 Keychain.write("", Flightradar24Feed.tokenAccount, of: saved.id)
             }
         }
         // Another source's secret, copied as this one's own.
         if let reuse, let account = secretAccount, let secret = Keychain.read(account, of: reuse) {
-            Keychain.write(secret, account, of: saved.id)
+            Keychain.replace(secret, account, of: saved.id, live: liveIDs,
+                             companions: mode == .flightradar24 ? [Flightradar24Feed.tokenAccount] : [])
         }
         onSave(saved)
         dismiss()

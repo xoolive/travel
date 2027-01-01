@@ -13,6 +13,42 @@ enum Keychain {
 
     static func read(_ base: String, of id: UUID) -> String? { read(account(base, of: id)) }
 
+    /// A source's secret set: the old one replaced everywhere it was
+    /// copied (sources made from its account take the new one), and
+    /// removed sources' copies of the old or new one deleted, with their
+    /// `companions` (Flightradar24's token, tied to the login).
+    static func replace(_ value: String, _ base: String, of id: UUID, live: Set<UUID>, companions: [String] = []) {
+        let old = read(base, of: id)
+        write(value, base, of: id)
+        for entry in saved(base) where entry.id != id {
+            guard let other = read(base, of: entry.id), other == old || other == value else { continue }
+            if !live.contains(entry.id) {
+                write("", base, of: entry.id)
+                for companion in companions { write("", companion, of: entry.id) }
+            } else if other == old, old != value {
+                write(value, base, of: entry.id)
+                for companion in companions { write("", companion, of: entry.id) }
+            }
+        }
+    }
+
+    /// One entry per account: of the entries with the same `key` (the
+    /// secret, or Flightradar24's email), a kept source's, else the
+    /// latest, stays; removed sources' others are deleted with their
+    /// `companions`.
+    static func prune(_ base: String, live: Set<UUID>, companions: [String] = [],
+                      key: (String) -> String = { $0 }) {
+        let entries = saved(base)
+        let ordered = entries.filter { live.contains($0.id) } + entries.filter { !live.contains($0.id) }
+        var seen = Set<String>()
+        for entry in ordered {
+            guard let value = read(base, of: entry.id) else { continue }
+            if seen.insert(key(value)).inserted || live.contains(entry.id) { continue }
+            write("", base, of: entry.id)
+            for companion in companions { write("", companion, of: entry.id) }
+        }
+    }
+
     /// The sources with a secret of this kind saved, removed sources
     /// included (their secret stays), latest first.
     static func saved(_ base: String) -> [(id: UUID, modified: Date?)] {
