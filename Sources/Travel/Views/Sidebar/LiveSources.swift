@@ -352,7 +352,8 @@ struct LiveSourceEditor: View {
     }
 
     private func secretPrompt(_ account: String, _ otherwise: String) -> Text {
-        Text(saved(account) ? "Saved in the keychain" : otherwise)
+        // Editing: whether one is saved, said either way.
+        Text(saved(account) ? "Saved in the keychain" : isNew ? otherwise : "None saved")
     }
 
     var body: some View {
@@ -435,20 +436,21 @@ struct LiveSourceEditor: View {
             Section {
                 SecureField("Token", text: $token, prompt: secretPrompt(AirframesFeed.tokenAccount, "Optional"))
                 TextField("Radius (km)", value: $source.radius, format: .number, prompt: Text("Everything"))
-                Picker("Record", selection: Binding(get: { source.record ?? .kept }, set: { source.record = $0 })) {
-                    Text("Off").tag(LiveSource.Recording.off)
+                // While Live ▸ Record is on.
+                Picker("Record", selection: Binding(get: { source.record == .everything ? .everything : .kept }, set: { source.record = $0 })) {
                     Text("What the radius keeps").tag(LiveSource.Recording.kept)
                     Text("Everything").tag(LiveSource.Recording.everything)
                 }
             } footer: {
-                footer("The radius keeps aircraft around the one followed (yours, else the selected one, else this Mac). Recordings go to \(History.displayFolder)/vdl2/.")
+                footer("The radius keeps aircraft around the one followed (yours, else the selected one, else this Mac). While Live ▸ Record is on, written to \(History.displayFolder)/vdl2/.")
             }
         case .flightradar24:
             Section {
-                TextField("Email", text: $email, prompt: Text(saved(Flightradar24Feed.credentialsAccount) ? "Saved in the keychain" : "Optional"))
+                TextField("Email", text: $email, prompt: secretPrompt(Flightradar24Feed.credentialsAccount, "Optional"))
                 SecureField("Password", text: $password, prompt: secretPrompt(Flightradar24Feed.credentialsAccount, "Optional"))
+                TextField("Area (± °)", value: $source.span, format: .number, prompt: Text("None"))
             } footer: {
-                footer("Asked every 10 s for your flights in progress and the selected aircraft. Without an account, fr24's fr24.conf, else fewer fields.")
+                footer("Asked every 10 s for your flights in progress and the selected aircraft; with an area, everything within so many degrees north, south, west and east of the aircraft followed, else this Mac. While Live ▸ Record is on, your flights' tracks go to \(History.displayFolder)/flightradar24/. Without an account, fewer fields.")
             }
         case .sero:
             Section {
@@ -504,10 +506,15 @@ struct LiveSourceEditor: View {
     }
 
     private func footer(_ text: String) -> some View {
-        Text(text)
-            .font(.caption)
-            .foregroundStyle(.secondary)
-            .fixedSize(horizontal: false, vertical: true)
+        // A grouped form's footers go to the trailing edge: held leading.
+        HStack {
+            Text(text)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+        }
     }
 
     /// A Beast receiver's whole address: the mode's scheme unless typed.

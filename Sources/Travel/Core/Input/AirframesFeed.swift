@@ -13,7 +13,7 @@ import Foundation
 /// a position counts where its aircraft was last seen. Without a center,
 /// everything is kept.
 /// Reconnects after failures, waiting from 1 s up to 60 s.
-final class AirframesFeed: LiveFeeding, @unchecked Sendable {
+final class AirframesFeed: LiveFeeding, RecordsLive, @unchecked Sendable {
     static let endpoint = URL(string: "wss://ws.airframes.io/socket.io/?EIO=4&transport=websocket")!
     /// Keychain account of the token.
     static let tokenAccount = "airframes.io token"
@@ -22,6 +22,11 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
     /// Metres; 0 keeps everything.
     private let radius: Double
     private let recordMode: LiveSource.Recording
+    private var _records = false
+    /// Live ▸ Record on: written to the day's file.
+    private var records: Bool { lock.withLock { _records } }
+
+    func record(_ on: Bool) { lock.withLock { _records = on } }
     private let queue = DispatchQueue(label: "travel.airframes")
     private let onStatus: @Sendable (LiveFeed.Status) -> Void
     private let onBatch: @Sendable ([Series]) -> Void
@@ -168,7 +173,12 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
         else { return }
         let kept = keeps(row)
         // Decoded only when ingested or recorded.
-        guard kept || recordMode == .everything,
+        let records = self.records
+        if !records, recording != nil {
+            try? recording?.handle.close()
+            recording = nil
+        }
+        guard kept || (records && recordMode == .everything),
               let payload = try? JSONSerialization.data(withJSONObject: row),
               let json = String(data: payload, encoding: .utf8)
         else { return }
@@ -182,7 +192,7 @@ final class AirframesFeed: LiveFeeding, @unchecked Sendable {
         var bytes = Array(line.utf8)
         if kept { bytes.withUnsafeBytes { builder.ingest(line: $0) } }
         bytes.append(0x0A)
-        if recordMode == .everything || (kept && recordMode == .kept) { record(Data(bytes)) }
+        if records, recordMode == .everything || (kept && recordMode != .everything) { record(Data(bytes)) }
     }
 
     /// Within the radius of the center: the row's position (Airframes'

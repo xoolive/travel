@@ -6,7 +6,7 @@ import Foundation
 /// and static data (`…/metadata`) become the ship messages Travel reads.
 /// A small MQTT 3.1.1 client: connect, subscribe at QoS 0, ping.
 /// Reconnects after failures, waiting from 1 s up to 30 s.
-final class DigitrafficFeed: LiveFeeding, @unchecked Sendable {
+final class DigitrafficFeed: LiveFeeding, RecordsLive, @unchecked Sendable {
     static let endpoint = URL(string: "wss://meri.digitraffic.fi/mqtt")!
     static let topics = ["vessels-v2/+/location", "vessels-v2/+/metadata"]
 
@@ -24,6 +24,17 @@ final class DigitrafficFeed: LiveFeeding, @unchecked Sendable {
     private var ping: DispatchSourceTimer?
     private var task: URLSessionWebSocketTask?
     private var buffer = Data()
+    /// Live ▸ Record on: the ship messages written to
+    /// `digitraffic/<year>/<yyyyMMdd>_digitraffic.jsonl`.
+    private var records = false
+    private let recorder = DayRecorder(folder: "digitraffic", suffix: "digitraffic")
+
+    func record(_ on: Bool) {
+        queue.async { [self] in
+            records = on
+            if !on { recorder.close() }
+        }
+    }
 
     init(onStatus: @escaping @Sendable (LiveFeed.Status) -> Void, onBatch: @escaping @Sendable ([Series]) -> Void) {
         self.onStatus = onStatus
@@ -50,6 +61,7 @@ final class DigitrafficFeed: LiveFeeding, @unchecked Sendable {
             stopped = true
             timer?.cancel()
             timer = nil
+            recorder.close()
             ping?.cancel()
             ping = nil
             task?.cancel(with: .goingAway, reason: nil)
@@ -160,6 +172,10 @@ final class DigitrafficFeed: LiveFeeding, @unchecked Sendable {
         }
         guard let message = Self.message(topic: topic, payload: Data(bytes[offset...])) else { return }
         builder.ingest(message: message)
+        if records, var line = try? JSONSerialization.data(withJSONObject: message, options: [.sortedKeys]) {
+            line.append(0x0A)
+            recorder.append(line)
+        }
     }
 
     // MARK: Messages

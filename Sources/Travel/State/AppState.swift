@@ -684,6 +684,9 @@ final class AppState {
         return here
     }
 
+    /// A live source being added or edited (its sheet open).
+    var sourceDraft: LiveSource?
+
     /// An Airframes.io feed is running.
     var runsWorldwideFeed: Bool {
         liveSources.contains { $0.service == .airframes && isRunning($0) }
@@ -696,6 +699,7 @@ final class AppState {
         for feed in feeds.values {
             (feed as? AirframesFeed)?.center = center
             (feed as? AirframesFeed)?.followed = followed
+            (feed as? Flightradar24Feed)?.center = center
         }
         let fr24 = feeds.values.compactMap { $0 as? Flightradar24Feed }
         if !fr24.isEmpty, Date().timeIntervalSince(flightradar24Refreshed) >= 5 {
@@ -709,9 +713,6 @@ final class AppState {
 
     /// What Flightradar24 is asked for: the user's flights in progress now
     /// (written to the data folder too), and the selected aircraft.
-    /// A live source being added or edited (its sheet open).
-    var sourceDraft: LiveSource?
-
     private func flightradar24Targets() -> [Flightradar24Target] {
         let now = Date().timeIntervalSince1970
         let live = liveDataset
@@ -2393,6 +2394,7 @@ final class AppState {
         case .flightradar24:
             let flightradar24 = Flightradar24Feed(source: source, onStatus: onStatus, onBatch: onBatch)
             flightradar24.targets = flightradar24Targets()
+            flightradar24.center = followedPosition()
             feed = flightradar24
         case .sero:
             feed = SeroFeed(hub: beastHubClient(), source: source, onStatus: onStatus) { [weak self] sensors in
@@ -2443,6 +2445,7 @@ final class AppState {
         didSet {
             UserDefaults.standard.set(isRecordingLive, forKey: "live.recording")
             updateBeastRecording()
+            updateFeedRecording()
         }
     }
 
@@ -2453,10 +2456,17 @@ final class AppState {
         beastHub.record(into: recording ? History.parquetFolder : nil, seconds: History.parquetMinutes * 60)
     }
 
+    /// The services' own files (Airframes.io, Flightradar24, Digitraffic):
+    /// written only while Live ▸ Record is on.
+    func updateFeedRecording() {
+        for feed in feeds.values { (feed as? RecordsLive)?.record(isRecordingLive) }
+    }
+
     /// A feed started for a source: its status shown, the live view too.
     func run(_ feed: LiveFeeding, for source: LiveSource) {
         feeds[source.id] = feed
         liveStatus[source.id] = .connecting
+        (feed as? RecordsLive)?.record(isRecordingLive)
         feed.start()
         updateBeastRecording()
         if !isLive { selection = [Self.tag(source)] }

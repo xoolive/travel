@@ -44,7 +44,7 @@ struct Flightradar24Target: Sendable, Equatable {
 /// the keychain), 6 fields per request instead of 4: squawk and vertical
 /// rate too. The access token (valid about a month) is kept in the keychain:
 /// Flightradar24 refuses logins in quick succession.
-final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
+final class Flightradar24Feed: LiveFeeding, @unchecked Sendable, RecordsLive {
     static let endpoint = URL(string: "https://data-feed.flightradar24.com/fr24.feed.api.v1.Feed/LiveFeed")!
     static let loginEndpoint = URL(string: "https://www.flightradar24.com/user/login")!
     /// Keychain accounts: the account's email and password (one line each),
@@ -65,6 +65,22 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
     private var _targets: [Flightradar24Target] = []
     /// The source's, whose account and token are its own.
     private let id: UUID
+    /// Degrees either side of `center`: everything in it shown.
+    private let span: Double?
+    private var _center: LatLon?
+    /// The aircraft followed, else the Mac; set from any thread.
+    var center: LatLon? {
+        get { lock.withLock { _center } }
+        set { lock.withLock { _center = newValue } }
+    }
+    private var _records = false
+    /// Live ▸ Record on: your flights' tracks written.
+    private var records: Bool { lock.withLock { _records } }
+
+    func record(_ on: Bool) { lock.withLock { _records = on } }
+
+    /// The account refused: said on the source until it logs in.
+    private var loginFailure: String?
 
     // Touched only on `queue`.
     private var stopped = false
@@ -95,6 +111,7 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
         onBatch: @escaping @Sendable ([Series]) -> Void
     ) {
         id = source.id
+        span = source.span.flatMap { $0 > 0 ? min($0, 20) : nil }
         self.onStatus = onStatus
         self.onBatch = onBatch
     }
@@ -126,8 +143,8 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
     private func poll() {
         guard !stopped, !busy else { return }
         let targets = self.targets
-        guard !targets.isEmpty else {
-            onStatus(.connected)
+        guard !targets.isEmpty || (span != nil && center != nil) else {
+            onStatus(loginFailure.map { .failed($0) } ?? .connected)
             return
         }
         busy = true
@@ -169,6 +186,17 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
                 failure = error.localizedDescription
             }
         }
+        // Everything around the aircraft followed, else the Mac.
+        var around: [Flight] = []
+        if let span, let center {
+            let box = (max(-90, center.latitude - span), min(90, center.latitude + span),
+                       center.longitude - span, center.longitude + span)
+            do {
+                around = try await request(box: box, filter: nil, selected: [], token: token)
+            } catch {
+                failure = failure ?? error.localizedDescription
+            }
+        }
         // Your flights, the first time they are found in this run: what the
         // file already holds, completed by Flightradar24's track so far
         // (while Travel was closed), comes first.
@@ -179,12 +207,14 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
             messages += queue.sync { self.backfill(flight, target, record, trail) }
         }
         messages += queue.sync { self.match(flights, targets) }
+        messages += queue.sync { self.others(around, besides: Set(flights.map(\.id))) }
         if !messages.isEmpty {
             let builder = Builder()
             for message in messages { builder.ingest(message: message) }
             onBatch(builder.take())
         }
-        if let failure { onStatus(.failed(failure)) } else { onStatus(.connected) }
+        let refused = queue.sync { self.loginFailure }
+        if let failure = failure ?? refused { onStatus(.failed(failure)) } else { onStatus(.connected) }
     }
 
     private static func key(_ target: Flightradar24Target) -> String {
@@ -268,7 +298,7 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
                 added += 1
             }
         }
-        if added > 0 || !FileManager.default.fileExists(atPath: url.path) {
+        if records, added > 0 || !FileManager.default.fileExists(atPath: url.path) {
             // The time comes first, written so that text order is time order.
             rows.sort { $0.prefix(19) < $1.prefix(19) }
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -286,6 +316,36 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
 
     /// The flights of the response that are targets, as messages; the
     /// targets' identifiers remembered.
+    /// The flights of the area that are no target: their new positions.
+    private func others(_ flights: [Flight], besides targets: Set<UInt32>) -> [NSDictionary] {
+        var messages: [NSDictionary] = []
+        var seen = targets
+        for flight in flights where seen.insert(flight.id).inserted {
+            let after = last[flight.id] ?? -.infinity
+            for point in flight.points where point.t > after {
+                let message = NSMutableDictionary()
+                message["icao24"] = flight.icao24 ?? "fr24-\(String(flight.id, radix: 16))"
+                message["timestamp"] = point.t
+                message["latitude"] = point.latitude
+                message["longitude"] = point.longitude
+                message["travel_external"] = true
+                if let callsign = flight.callsign { message["callsign"] = callsign }
+                if let registration = flight.registration { message["registration"] = registration }
+                if let typecode = flight.typecode { message["typecode"] = typecode }
+                if point.t == flight.t {
+                    message["altitude"] = flight.onGround ? 0 : flight.altitude
+                    message["groundspeed"] = flight.speed
+                    message["track"] = flight.track
+                    if let rate = flight.verticalRate { message["vertical_rate"] = rate }
+                    if let squawk = flight.squawk { message["squawk"] = squawk }
+                }
+                messages.append(message)
+            }
+            last[flight.id] = max(after, flight.points.map(\.t).max() ?? after)
+        }
+        return messages
+    }
+
     private func match(_ flights: [Flight], _ targets: [Flightradar24Target]) -> [NSDictionary] {
         var messages: [NSDictionary] = []
         var seen = Set<UInt32>()
@@ -294,7 +354,7 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
             found[Self.key(target)] = flight.id
             let id = Self.address(flight, target)
             var handle: FileHandle?
-            if let record = target.record {
+            if let record = target.record, records {
                 handle = file(flight.id, record)
             }
             let after = last[flight.id] ?? -.infinity
@@ -526,14 +586,17 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
         }
     }
 
-    /// Email and password: the keychain's, else fr24's configuration file
-    /// (`~/Library/Application Support/fr24/fr24.conf` or
-    /// `~/.config/fr24/fr24.conf`, `[global]` `username` and `password`).
+    /// Email and password: the source's, in the keychain.
     static func credentials(of id: UUID) -> (email: String, password: String)? {
         if let text = Keychain.read(credentialsAccount, of: id) {
             let lines = text.split(separator: "\n", maxSplits: 1).map(String.init)
             if lines.count == 2, !lines[0].isEmpty, !lines[1].isEmpty { return (lines[0], lines[1]) }
         }
+        return nil
+    }
+
+    /// fr24's configuration (no longer read): left for reference.
+    private static func fr24Configuration() -> (email: String, password: String)? {
         let home = FileManager.default.homeDirectoryForCurrentUser
         for path in ["Library/Application Support/fr24/fr24.conf", ".config/fr24/fr24.conf"] {
             guard let text = try? String(contentsOf: home.appendingPathComponent(path), encoding: .utf8) else { continue }
@@ -568,15 +631,23 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable {
         request.httpBody = form.queryItems!.map {
             "\($0.name)=\($0.value!.addingPercentEncoding(withAllowedCharacters: allowedCharacters)!)"
         }.joined(separator: "&").data(using: .utf8)
-        guard let (data, response) = try? await session.data(for: request),
-              (response as? HTTPURLResponse)?.statusCode == 200,
+        guard let (data, response) = try? await session.data(for: request) else {
+            // Not reached: tried again at the next round.
+            queue.sync { self.nextLogin = .distantPast }
+            return nil
+        }
+        guard (response as? HTTPURLResponse)?.statusCode == 200,
               let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let user = object["userData"] as? [String: Any],
               let access = user["accessToken"] as? String
         else {
-            onStatus(.failed("Flightradar24 login refused: anonymous for 15 min"))
+            // Kept on the source (red) while it goes on without an account.
+            let failure = "Flightradar24 refused the email or password"
+            queue.sync { self.loginFailure = failure }
+            onStatus(.failed(failure))
             return nil
         }
+        queue.sync { self.loginFailure = nil }
         let expires = (user["dateExpires"] as? NSNumber)?.doubleValue ?? Date().timeIntervalSince1970 + 86400
         let token = Token(access: access, expires: expires)
         token.save(of: id)

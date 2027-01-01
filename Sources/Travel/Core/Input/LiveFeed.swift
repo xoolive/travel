@@ -73,6 +73,10 @@ struct LiveSource: Identifiable, Codable, Hashable {
     /// aircraft followed (the user's, else the selected one, else the Mac);
     /// nil or 0 keeps everything.
     var radius: Double?
+    /// Flightradar24: degrees either side (north, south, west, east) of
+    /// the aircraft followed, else the Mac, all of it shown; nil: only
+    /// your flights and the selected aircraft.
+    var span: Double?
     /// Airframes.io: what is written to the day's file.
     var record: Recording?
 
@@ -400,4 +404,10 @@ final class LiveFeed: LiveFeeding, @unchecked Sendable {
     private static func integer(_ bytes: UnsafeRawBufferPointer, _ range: Range<Int>) -> Int {
         Int(String(decoding: UnsafeRawBufferPointer(rebasing: bytes[range]), as: UTF8.self)) ?? -1
     }
+}
+
+/// A feed that writes what it receives to a file, only while Live ▸
+/// Record is on; set from any thread.
+protocol RecordsLive: AnyObject {
+    func record(_ on: Bool)
 }

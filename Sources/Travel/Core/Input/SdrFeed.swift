@@ -23,16 +23,18 @@ struct SdrTuning: Sendable, Equatable {
 /// again when the day changes. Not thread-safe: used on its feed's queue.
 final class DayRecorder {
     private let folder: String
+    private let suffix: String
     private var recording: (day: String, handle: FileHandle)?
 
-    init(folder: String) {
+    init(folder: String, suffix: String = "sdr") {
         self.folder = folder
+        self.suffix = suffix
     }
 
     /// The file of the day `date` falls in (UTC).
-    static func url(folder: String, date: Date = Date()) -> URL {
+    static func url(folder: String, suffix: String = "sdr", date: Date = Date()) -> URL {
         let day = dayFormat.string(from: date)
-        return History.folder.appendingPathComponent("\(folder)/\(day.prefix(4))/\(day)_sdr.jsonl")
+        return History.folder.appendingPathComponent("\(folder)/\(day.prefix(4))/\(day)_\(suffix).jsonl")
     }
 
     func append(_ line: Data) {
@@ -40,7 +42,7 @@ final class DayRecorder {
         let day = Self.dayFormat.string(from: now)
         if recording?.day != day {
             close()
-            let url = Self.url(folder: folder, date: now)
+            let url = Self.url(folder: folder, suffix: suffix, date: now)
             try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
             if !FileManager.default.fileExists(atPath: url.path) {
                 FileManager.default.createFile(atPath: url.path, contents: nil)
