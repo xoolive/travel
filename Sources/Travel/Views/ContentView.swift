@@ -160,6 +160,11 @@ struct ContentView: View {
                         .clipShape(RoundedRectangle(cornerRadius: Layout.corner, style: .continuous))
                         .floatingPanel()
                 }
+                if let day = state.openDay {
+                    DayBar(state: state, day: day)
+                        .frame(maxWidth: 900)
+                        .padding(.trailing, 110)
+                }
                 if state.dataset != nil || state.replaysVorOnly {
                     ClockBar(state: state)
                         .frame(maxWidth: 900)

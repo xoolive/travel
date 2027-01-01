@@ -107,6 +107,19 @@ extension ContentView {
         }
         // As File ▸ New Live Source… (⌘N); --edit-source <name>: as its
         // row's edit button.
+        // --open-day 2026-12-31 [09:30]: the day's bar, 30 minutes from
+        // that time (UTC) loaded.
+        if let i = options.firstIndex(of: "--open-day"), i + 1 < options.count {
+            state.scanParquetDays()
+            for _ in 0 ..< 50 where state.parquetDays == nil { try? await Task.sleep(for: .milliseconds(200)) }
+            if let day = state.parquetDays?.first(where: { $0.id == options[i + 1] }) {
+                state.open(day)
+                if i + 2 < options.count {
+                    let parts = options[i + 2].split(separator: ":").compactMap { Double($0) }
+                    if parts.count == 2 { state.loadDayWindow(at: day.start + parts[0] * 3600 + parts[1] * 60) }
+                }
+            }
+        }
         // --new-source flightradar24: that kind picked.
         if let i = options.firstIndex(of: "--new-source") {
             try? await Task.sleep(for: .seconds(1))

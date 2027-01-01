@@ -20,9 +20,10 @@ extension AppState {
         }
     }
 
+    /// The day's bar; nothing read until an hour of it is clicked.
     func open(_ day: ParquetDays.Day) {
-        guard let folder = day.folder else { return }
-        add([folder])
+        if openDay?.id != day.id { closeDay() }
+        openDay = day
     }
 
     /// When a trip happened: its flight with half an hour around, else

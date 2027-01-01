@@ -1694,6 +1694,43 @@ final class AppState {
     var parquetDays: [ParquetDays.Day]?
     /// Aircraft of each day, by its id; -1 while counted.
     var parquetAircraft: [String: Int] = [:]
+    /// A receivers' day opened: its bar, whose 30 minutes are loaded.
+    var openDay: ParquetDays.Day?
+    /// What of the day is loaded (30 minutes from a click).
+    var dayWindow: ClosedRange<Double>?
+    /// The part of the day the bar shows; nil: midnight to midnight.
+    var dayZoom: ClosedRange<Double>?
+    /// Where the clock goes once the window is loaded.
+    @ObservationIgnored private var pendingSeek: Double?
+
+    static let dayWindowLength = 1800.0
+
+    /// The day's files from `time` for 30 minutes, in place of the ones
+    /// loaded before (their messages forgotten, those kept not read again).
+    func loadDayWindow(at time: Double) {
+        guard let day = openDay else { return }
+        let from = min(max(time, day.start), day.start + 86_400 - 60)
+        let to = from + Self.dayWindowLength
+        let files = ParquetDays.files(from: from, to: to, in: [day])
+        guard !files.isEmpty else { return }
+        dayWindow = from...to
+        pendingSeek = from
+        let folder = day.folder?.path
+        sources.removeAll { item in
+            folder.map { item.url.deletingLastPathComponent().path == $0 } == true && !files.contains(item.url)
+        }
+        addRecordings(files)
+    }
+
+    func closeDay() {
+        if let folder = openDay?.folder?.path {
+            sources.removeAll { $0.url.deletingLastPathComponent().path == folder }
+            selection = selection.filter { id in sources.contains { $0.id == id } }
+        }
+        openDay = nil
+        dayWindow = nil
+        dayZoom = nil
+    }
     private var historyAISNames: History.AISNames
     private(set) var isScanningHistory = false
     /// Sidebar search and the source of the open history map.
@@ -2798,6 +2835,11 @@ final class AppState {
             rangeEnd = max(dataset.end, dataset.start + 1)
             // A source switched on or off: where the replay was.
             currentTime = keepingView ? min(rangeEnd, max(rangeStart, clock.time)) : dataset.start
+            // A day's window: where it was clicked.
+            if let seek = pendingSeek {
+                pendingSeek = nil
+                currentTime = min(rangeEnd, max(rangeStart, seek))
+            }
             isPlaying = keepingView ? clock.playing : true
         }
         syncPlots(force: true)
