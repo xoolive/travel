@@ -2548,8 +2548,8 @@ final class AppState {
             liveSources.append(LiveSource(name: "", address: "", channels: "", device: LiveSource.Device(receiver)))
             changed = true
         }
-        // Receivers are named, not renamed: their model, and the end of
-        // their serial number when another one of the model is known.
+        // Receivers are named, not renamed: their model (their port and
+        // serial number under it tell them apart, as in radio).
         for i in liveSources.indices {
             guard let device = liveSources[i].device else { continue }
             let name = receiverName(device)
@@ -2561,16 +2561,7 @@ final class AppState {
         if changed { persistLiveSources() }
     }
 
-    private func receiverName(_ device: LiveSource.Device) -> String {
-        let same = liveSources.compactMap(\.device).filter { $0.model == device.model }
-        guard same.count > 1 else { return device.model }
-        if let serial = device.serial, !serial.isEmpty,
-           same.filter({ $0.serial == serial }).count == 1 {
-            return "\(device.model) ·\(serial.suffix(4))"
-        }
-        // No serial, or a shared one: by the order they were first seen.
-        return "\(device.model) \((same.firstIndex(of: device) ?? 0) + 1)"
-    }
+    private func receiverName(_ device: LiveSource.Device) -> String { device.model }
 
     /// Replaces a source's description (a receiver's settings), kept for
     /// the next launch; what it runs goes on, unlike `save`.

@@ -14,6 +14,14 @@ struct LiveSource: Identifiable, Codable, Hashable {
         var locationID: Int
         var model: String
 
+        /// The serial number as shown (radio shows it alike): an
+        /// Airspy's descriptor `AIRSPY SN:35AC…` without its prefix, the
+        /// number airspy_info prints; others' as they are.
+        static func shownSerial(_ serial: String) -> String {
+            guard let range = serial.range(of: "SN:") else { return serial }
+            return String(serial[range.upperBound...])
+        }
+
         init(_ device: UsbDevice) {
             vendorID = device.vendorID
             productID = device.productID

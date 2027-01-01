@@ -26,9 +26,18 @@ struct LiveRow: View {
                 }
                 Text(caption)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(heldElsewhere ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
                     .lineLimit(1)
                     .truncationMode(.middle)
+                if let identity {
+                    // The port first: it tells identical dongles apart.
+                    Text(identity)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(identity)
+                }
             }
             Spacer(minLength: 4)
             if source.isDevice, state.receiver(for: source) != nil {
@@ -157,6 +166,24 @@ struct LiveRow: View {
         Text("VORs: from a VOR's card")
     }
 
+    /// Held by another program (not this one opening it).
+    private var heldElsewhere: Bool {
+        guard source.isDevice, let receiver = state.receiver(for: source),
+              state.vorReceptions[source.id] == nil, state.datalinkReceptions[source.id] == nil else { return false }
+        if let owner = receiver.ownerProcess { return owner.pid != ProcessInfo.processInfo.processIdentifier }
+        return receiver.owner != nil
+    }
+
+    /// A receiver's third line, as radio shows it: `port 0-1.3 · serial …`,
+    /// the port alone without a serial (the serial alone when unplugged).
+    private var identity: String? {
+        guard let device = source.device else { return nil }
+        let serial = device.serial.flatMap { $0.isEmpty ? nil : "serial " + LiveSource.Device.shownSerial($0) }
+        let port = state.receiver(for: source).map { "port \($0.portPath)" }
+        let parts = [port, serial].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
     private var help: String {
         if source.service == .airframes { return "Airframes.io websocket, decoded by datalink · token in the keychain" }
         if source.service == .sero { return "SeRo Systems · " + (source.sensors ?? []).joined(separator: ", ") }
@@ -168,7 +195,7 @@ struct LiveRow: View {
         if source.service == .flightradar24 { return "Flightradar24 live feed, every 10 s around your flights and the selected aircraft" }
         guard let device = source.device else { return "Redis \(source.address) · \(source.channels)" }
         let plugged = state.receiver(for: source)
-        return [device.model, device.serial.map { "serial \($0)" }, plugged.map { "port \($0.portPath)" },
+        return [device.model, plugged.map { "port \($0.portPath)" }, device.serial.map { "serial \(LiveSource.Device.shownSerial($0))" },
                 plugged?.ownerProcess.map { "held by \($0.name) (pid \($0.pid))" }]
             .compactMap { $0 }.joined(separator: " · ")
     }
