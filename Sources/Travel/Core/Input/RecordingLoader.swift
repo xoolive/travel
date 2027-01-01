@@ -33,8 +33,10 @@ enum RecordingLoader {
     /// Blocking; call off the main thread. `progress` receives 0...1.
     /// `fill`: false keeps the other sources' data apart (`combine` fills
     /// the gaps once the files are together).
-    /// `light`: of Parquet files, what the map needs (`Parquet.map`).
-    static func load(_ urls: [URL], fill: Bool = true, light: Bool = false, progress: @escaping @Sendable (Double) -> Void) throws -> [Series] {
+    /// `light`: of Parquet files, what the map needs (`Parquet.mapRows`);
+    /// `filter`: else the rows kept (an SQL condition).
+    static func load(_ urls: [URL], fill: Bool = true, light: Bool = false, filter: String? = nil,
+                     progress: @escaping @Sendable (Double) -> Void) throws -> [Series] {
         let pipeline = Pipeline(workers: max(2, ProcessInfo.processInfo.activeProcessorCount))
         // Whatever happens, no block is still being parsed when this returns.
         defer { pipeline.finish() }
@@ -80,7 +82,7 @@ enum RecordingLoader {
                 carry.removeSubrange(...newline)
             }
             if Parquet.isSupported(url) {
-                try Parquet.read(url, filter: light ? Parquet.mapRows : nil, light: light, parallel: light, consume: { batch in
+                try Parquet.read(url, filter: light ? Parquet.mapRows : filter, light: light, parallel: light || filter != nil, consume: { batch in
                     pipeline.submit { builder in builder.ingest(batch: batch) }
                 }, report: report)
             } else if name.lowercased().hasSuffix(".7z") {

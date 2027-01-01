@@ -433,6 +433,7 @@ final class AppState {
                 selectedPlanID = nil
             }
             if oldValue != selectedID {
+                if let selectedID, openDay != nil { readDetail(selectedID) }
                 refreshTrack()
                 refreshInterrogators()
                 refreshMine()
@@ -1705,28 +1706,106 @@ final class AppState {
 
     static let dayWindowLength = 1800.0
 
-    /// The day's files from `time` for 30 minutes, in place of the ones
-    /// loaded before (their messages forgotten, those kept not read again).
+    /// Each file of the day read for the map (`RecordingLoader` light).
+    @ObservationIgnored private var dayParts: [URL: [Series]] = [:]
+    /// The selected aircraft with all its columns, over the files read.
+    @ObservationIgnored private var dayDetail: (id: String, files: Set<URL>, series: [Series])?
+    @ObservationIgnored private var dayTask: Task<Void, Never>?
+    @ObservationIgnored private var detailTask: Task<Void, Never>?
+    /// Reading files of the day.
+    var dayBusy = false
+
+    /// 30 minutes of the day from `time`, those files read already kept.
     func loadDayWindow(at time: Double) {
         guard let day = openDay else { return }
         let from = min(max(time, day.start), day.start + 86_400 - 60)
-        let to = from + Self.dayWindowLength
-        let files = ParquetDays.files(from: from, to: to, in: [day])
-        guard !files.isEmpty else { return }
-        dayWindow = from...to
         pendingSeek = from
-        let folder = day.folder?.path
-        sources.removeAll { item in
-            folder.map { item.url.deletingLastPathComponent().path == $0 } == true && !files.contains(item.url)
-        }
-        addRecordings(files)
+        if !selection.isEmpty { selection = [] }
+        readDay(ParquetDays.files(from: from, to: from + Self.dayWindowLength, in: [day]), keepingView: false)
     }
 
-    func closeDay() {
-        if let folder = openDay?.folder?.path {
-            sources.removeAll { $0.url.deletingLastPathComponent().path == folder }
-            selection = selection.filter { id in sources.contains { $0.id == id } }
+    /// While playing: the next file read before the clock gets there, those
+    /// left 10 minutes behind forgotten.
+    private func followDay() {
+        guard let day = openDay, dayTask == nil, !dayParts.isEmpty else { return }
+        let wanted = ParquetDays.files(from: currentTime - 600, to: currentTime + Self.dayWindowLength, in: [day])
+        guard wanted.contains(where: { dayParts[$0] == nil }) else { return }
+        readDay(wanted, keepingView: true)
+    }
+
+    private func readDay(_ files: [URL], keepingView: Bool) {
+        guard !files.isEmpty else { return }
+        dayTask?.cancel()
+        let missing = files.filter { dayParts[$0] == nil }
+        let kept = dayParts.filter { files.contains($0.key) }
+        dayBusy = true
+        dayTask = Task {
+            let read = await Task.detached(priority: .userInitiated) { () -> [URL: [Series]] in
+                await withTaskGroup(of: (URL, [Series]?).self) { group in
+                    for url in missing {
+                        group.addTask { (url, try? RecordingLoader.load([url], fill: false, light: true) { _ in }) }
+                    }
+                    var parts: [URL: [Series]] = [:]
+                    for await (url, series) in group { if let series { parts[url] = series } }
+                    return parts
+                }
+            }.value
+            guard !Task.isCancelled, openDay != nil else { return }
+            dayParts = kept.merging(read) { a, _ in a }
+            dayTask = nil
+            dayBusy = false
+            showDay(keepingView: keepingView)
+            if let id = selectedID { readDetail(id) }
         }
+    }
+
+    /// The day's dataset: the files read, the selected aircraft whole.
+    private func showDay(keepingView: Bool) {
+        let files = dayParts.keys.sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let detail = dayDetail.flatMap { $0.files == Set(files) ? $0 : nil }
+        var parts = files.map { url in dayParts[url]!.filter { $0.id != detail?.id } }
+        if let detail { parts.append(detail.series) }
+        let series = RecordingLoader.combine(parts)
+        guard !series.isEmpty, let day = openDay else { return }
+        let dataset = Dataset(name: day.id, isLive: false, database: database)
+        dataset.merge(series)
+        show(dataset, keepingView: keepingView || pendingSeek == nil)
+        dayWindow = dataset.start...max(dataset.end, dataset.start + 1)
+    }
+
+    /// The aircraft selected, with every column (reception, Comm-B),
+    /// read from the files of the day read.
+    private func readDetail(_ id: String) {
+        detailTask?.cancel()
+        let files = Set(dayParts.keys)
+        guard openDay != nil, id.count == 6, id.allSatisfy(\.isHexDigit), !files.isEmpty else { return }
+        if let detail = dayDetail, detail.id == id, detail.files == files { return }
+        detailTask = Task {
+            let urls = files.sorted { $0.lastPathComponent < $1.lastPathComponent }
+            let series = await Task.detached(priority: .userInitiated) {
+                try? RecordingLoader.load(urls, fill: false, filter: "icao24 = '\(id)'") { _ in }
+            }.value
+            guard !Task.isCancelled, let series, selectedID == id, Set(dayParts.keys) == files else { return }
+            dayDetail = (id, files, series)
+            showDay(keepingView: true)
+        }
+    }
+
+    /// Leaves the day (its dataset too, when shown).
+    func closeDay() {
+        let shown = openDay != nil && !dayParts.isEmpty && selection.isEmpty
+        forgetDay()
+        if shown { show(nil) }
+    }
+
+    private func forgetDay() {
+        dayTask?.cancel()
+        detailTask?.cancel()
+        dayTask = nil
+        detailTask = nil
+        dayParts = [:]
+        dayDetail = nil
+        dayBusy = false
         openDay = nil
         dayWindow = nil
         dayZoom = nil
@@ -2774,6 +2853,8 @@ final class AppState {
     // MARK: Display
 
     private func activate() {
+        // A recording or live source in place of a receivers' day.
+        if !selection.isEmpty, openDay != nil { forgetDay() }
         let live = selection.filter { $0.hasPrefix(Self.livePrefix) }
         if !live.isEmpty, live.count < selection.count {
             // Live and recordings are not mixed; this re-enters activate().
@@ -2987,7 +3068,8 @@ final class AppState {
         } else if isPlaying {
             let next = min(rangeEnd, currentTime + elapsed * speed)
             currentTime = next
-            if next >= rangeEnd { isPlaying = false }
+            if openDay != nil { followDay() }
+            if next >= rangeEnd, dayTask == nil { isPlaying = false }
         }
     }
 

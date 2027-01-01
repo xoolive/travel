@@ -27,6 +27,9 @@ struct DayBar: View {
             Text(day.id)
                 .font(.callout.monospacedDigit())
                 .fixedSize()
+                .overlay(alignment: .bottom) {
+                    if state.dayBusy { ProgressView().controlSize(.mini).offset(y: 14) }
+                }
             GeometryReader { geometry in
                 let width = geometry.size.width
                 let range = self.range
