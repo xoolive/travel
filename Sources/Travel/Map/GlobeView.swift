@@ -646,8 +646,20 @@ struct GlobeView: NSViewRepresentable {
         private var pendingSelection: (point: NSPoint, view: MKAnnotationView, map: MKMapView)?
         private var mouseUpMonitor: Any?
 
+        /// A drag that began on an icon: it pans the map (MapKit would not).
+        private var dragMonitor: Any?
+        private var panning: MKMapView?
+
         func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
-            guard let event = NSApp.currentEvent, event.type == .leftMouseDown else {
+            let event = NSApp.currentEvent
+            switch event?.type {
+            case .leftMouseDown?:
+                break
+            case .leftMouseDragged?, .leftMouseUp?:
+                // Icons passed over while dragging: none selected.
+                if let annotation = view.annotation { mapView.deselectAnnotation(annotation, animated: false) }
+                return
+            default:
                 select(view, on: mapView)
                 return
             }
@@ -655,14 +667,34 @@ struct GlobeView: NSViewRepresentable {
             pendingSelection = (NSEvent.mouseLocation, view, mapView)
             if mouseUpMonitor == nil {
                 mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
-                    if let self, let pending = self.pendingSelection {
-                        self.pendingSelection = nil
-                        let now = NSEvent.mouseLocation
-                        if hypot(now.x - pending.point.x, now.y - pending.point.y) < 4 {
-                            self.select(pending.view, on: pending.map)
+                    if let self {
+                        self.panning = nil
+                        if let pending = self.pendingSelection {
+                            self.pendingSelection = nil
+                            let now = NSEvent.mouseLocation
+                            if hypot(now.x - pending.point.x, now.y - pending.point.y) < 4 {
+                                self.select(pending.view, on: pending.map)
+                            }
                         }
                     }
                     return event
+                }
+            }
+            if dragMonitor == nil {
+                dragMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDragged) { [weak self] event in
+                    guard let self else { return event }
+                    if let pending = self.pendingSelection {
+                        let now = NSEvent.mouseLocation
+                        guard hypot(now.x - pending.point.x, now.y - pending.point.y) >= 4 else { return nil }
+                        // Moved: a drag, not a click.
+                        self.pendingSelection = nil
+                        self.panning = pending.map
+                    }
+                    guard let map = self.panning else { return event }
+                    let up: CGFloat = map.isFlipped ? -1 : 1
+                    let center = CGPoint(x: map.bounds.midX - event.deltaX, y: map.bounds.midY + up * event.deltaY)
+                    map.setCenter(map.convert(center, toCoordinateFrom: map), animated: false)
+                    return nil
                 }
             }
         }
