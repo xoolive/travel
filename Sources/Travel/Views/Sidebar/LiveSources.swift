@@ -363,12 +363,22 @@ struct LiveSourceEditor: View {
         }
     }
 
-    /// Other sources of the kind with their secret saved: theirs can be
-    /// taken (never shown), a new source not having one yet.
-    private var reusable: [LiveSource] {
+    /// Secrets of the kind saved for other sources, removed ones included:
+    /// theirs can be taken (never shown), a source not having one yet.
+    /// Named after their source, else (removed) Flightradar24's email or
+    /// when it was saved.
+    private var reusable: [(id: UUID, name: String)] {
         guard let account = secretAccount, !saved(account) else { return [] }
-        return state.liveSources.filter {
-            $0.id != source.id && Mode($0) == mode && Keychain.read(account, of: $0.id)?.isEmpty == false
+        return Keychain.saved(account).compactMap { entry in
+            guard entry.id != source.id else { return nil }
+            if let other = state.liveSources.first(where: { $0.id == entry.id }) {
+                return (entry.id, "Same as \(other.name)")
+            }
+            if mode == .flightradar24, let email = Flightradar24Feed.credentials(of: entry.id)?.email {
+                return (entry.id, email)
+            }
+            let when = entry.modified.map { $0.formatted(date: .abbreviated, time: .omitted) } ?? "earlier"
+            return (entry.id, "Saved \(when)")
         }
     }
 
@@ -378,8 +388,8 @@ struct LiveSourceEditor: View {
         if !others.isEmpty {
             Picker("Account", selection: $reuse) {
                 Text("New").tag(UUID?.none)
-                ForEach(others) { other in
-                    Text("Same as \(other.name)").tag(UUID?.some(other.id))
+                ForEach(others, id: \.id) { other in
+                    Text(other.name).tag(UUID?.some(other.id))
                 }
             }
         }
@@ -433,7 +443,9 @@ struct LiveSourceEditor: View {
         }
         .frame(width: 460)
         // A SeRo source's sensors listed again, to change the choice.
-        .onChange(of: mode) { reuse = nil }
+        // A new source takes the latest saved account of its kind, unless
+        // New is picked.
+        .onChange(of: mode, initial: true) { reuse = isNew ? reusable.first?.id : nil }
         .task(id: mode) {
             if mode == .sero, saved(SeroFeed.tokenAccount), seroSensors.isEmpty { loadSeroSensors() }
         }

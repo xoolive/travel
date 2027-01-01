@@ -13,6 +13,27 @@ enum Keychain {
 
     static func read(_ base: String, of id: UUID) -> String? { read(account(base, of: id)) }
 
+    /// The sources with a secret of this kind saved, removed sources
+    /// included (their secret stays), latest first.
+    static func saved(_ base: String) -> [(id: UUID, modified: Date?)] {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var items: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &items) == errSecSuccess,
+              let list = items as? [[String: Any]] else { return [] }
+        let prefix = base + " "
+        return list.compactMap { item -> (id: UUID, modified: Date?)? in
+            guard let account = item[kSecAttrAccount as String] as? String, account.hasPrefix(prefix),
+                  let id = UUID(uuidString: String(account.dropFirst(prefix.count))) else { return nil }
+            return (id, item[kSecAttrModificationDate as String] as? Date)
+        }
+        .sorted { ($0.modified ?? .distantPast) > ($1.modified ?? .distantPast) }
+    }
+
     @discardableResult
     static func write(_ value: String, _ base: String, of id: UUID) -> Bool { write(value, for: account(base, of: id)) }
 

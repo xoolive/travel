@@ -107,9 +107,11 @@ extension ContentView {
         }
         // As File ▸ New Live Source… (⌘N); --edit-source <name>: as its
         // row's edit button.
-        if options.contains("--new-source") {
+        // --new-source flightradar24: that kind picked.
+        if let i = options.firstIndex(of: "--new-source") {
             try? await Task.sleep(for: .seconds(1))
-            state.sourceDraft = LiveSource.template
+            let kind = i + 1 < options.count ? LiveSource.Service(rawValue: options[i + 1]) : nil
+            state.sourceDraft = kind.map { LiveSource(name: "", address: "", channels: "", service: $0) } ?? LiveSource.template
         }
         if let i = options.firstIndex(of: "--edit-source"), i + 1 < options.count,
            let source = state.liveSources.first(where: { $0.name == options[i + 1] }) {
