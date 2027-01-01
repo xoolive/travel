@@ -84,7 +84,11 @@ enum Parquet {
     }
 
     /// Blocking: every message, in batches given to `consume` in order.
-    static func read(_ url: URL, consume: (Batch) -> Void, report: (Double) -> Void) throws {
+    /// `filter`: an SQL condition on the rows kept (nil: all); `light`:
+    /// only `lightColumns`; `parallel`: the rows computed on every core
+    /// before they are streamed (DuckDB streams from one).
+    static func read(_ url: URL, filter: String? = nil, light: Bool = false, parallel: Bool = false,
+                     consume: (Batch) -> Void, report: (Double) -> Void) throws {
         let duck = try Connection()
         var folder: ObjCBool = false
         FileManager.default.fileExists(atPath: url.path, isDirectory: &folder)
@@ -103,7 +107,14 @@ enum Parquet {
             try Task.checkCancellation()
             let one = "read_parquet('\(sql(file.path))')"
             let columns = try duck.columns(of: one)
-            try duck.batches("SELECT \(select(columns)) FROM \(one)", consume: consume)
+            let query = "SELECT \(select(columns, light: light)) FROM \(one)" + (filter.map { " WHERE \($0)" } ?? "")
+            if parallel {
+                // Computed on every core first, then streamed out.
+                try duck.execute("CREATE OR REPLACE TEMP TABLE rows AS \(query)")
+                try duck.batches("SELECT * FROM rows", consume: consume)
+            } else {
+                try duck.batches(query, consume: consume)
+            }
             report(Double(n + 1) / Double(files.count))
         }
     }
@@ -207,7 +218,16 @@ enum Parquet {
 
     /// The columns of a batch, from what the file has: texts, then numbers
     /// as doubles (NULL where the file has no such column).
-    static func select(_ columns: [String: String]) -> String {
+    /// What the map needs: the rest NULL (the strongest reception, the
+    /// frames and Comm-B registers, long to read).
+    static let lightColumns: Set<String> = ["icao24", "callsign", "squawk", "tisb", "timestamp", "altitude",
+                                            "latitude", "longitude", "groundspeed", "track", "vertical_rate", "df"]
+
+    /// The rows the map needs: positions, callsigns, velocities.
+    static let mapRows = "latitude IS NOT NULL OR callsign IS NOT NULL OR groundspeed IS NOT NULL"
+
+    static func select(_ columns: [String: String], light: Bool = false) -> String {
+        let columns = light ? columns.filter { lightColumns.contains($0.key) } : columns
         func has(_ name: String) -> Bool { columns[name] != nil }
         var items: [String] = []
         for name in texts {

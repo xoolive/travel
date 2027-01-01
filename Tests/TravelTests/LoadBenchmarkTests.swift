@@ -7,7 +7,7 @@ import Testing
 /// TRAVEL_COMPARE to two paths whose loaded aircraft are compared.
 @Suite struct LoadBenchmarkTests {
     @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAVEL_BENCH"] != nil))
-    func loadTimes() throws {
+    @MainActor func loadTimes() throws {
         let paths = ProcessInfo.processInfo.environment["TRAVEL_BENCH"]!.split(separator: ":").map(String.init)
         for path in paths {
             if path.hasSuffix(".parquet") {
@@ -28,6 +28,68 @@ import Testing
                 summary = Self.summary(series)
             }
             print("BENCH \((path as NSString).lastPathComponent): \(times.map { String(format: "%.2f", $0) }.joined(separator: " ")) s · \(summary)")
+            // What the app does next, on the main actor: the dataset built.
+            let series = try RecordingLoader.load([URL(fileURLWithPath: path)], fill: false) { _ in }
+            let mergeStart = Date()
+            let dataset = Dataset(name: "bench", isLive: false, database: nil)
+            dataset.merge(series)
+            let merge = Date().timeIntervalSince(mergeStart)
+            print("BENCH-MERGE \((path as NSString).lastPathComponent): \(String(format: "%.2f", merge)) s, \(series.count) series")
+        }
+    }
+
+    /// TRAVEL_FILTERS=file.parquet: reading out of DuckDB, rows kept or
+    /// not, all columns or those of the map, on one core or all.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAVEL_FILTERS"] != nil))
+    func filters() throws {
+        let url = URL(fileURLWithPath: ProcessInfo.processInfo.environment["TRAVEL_FILTERS"]!)
+        let cases: [(String, String?)] = [
+            ("all rows", nil),
+            ("positions, callsigns, velocities", "latitude IS NOT NULL OR callsign IS NOT NULL OR groundspeed IS NOT NULL"),
+            ("positions only", "latitude IS NOT NULL"),
+            ("a position per aircraft per 5 s", "latitude IS NOT NULL QUALIFY row_number() OVER (PARTITION BY icao24, epoch(\"timestamp\")::BIGINT // 5 ORDER BY \"timestamp\") = 1"),
+            ("one minute", "\"timestamp\" >= (SELECT min(\"timestamp\") FROM read_parquet('\(url.path)')) + INTERVAL 4 MINUTE AND \"timestamp\" < (SELECT min(\"timestamp\") FROM read_parquet('\(url.path)')) + INTERVAL 5 MINUTE"),
+        ]
+        for (light, parallel) in [(false, false), (true, false), (false, true), (true, true)] {
+        print("FILTER light \(light) parallel \(parallel)")
+        for (name, filter) in cases {
+            var times: [Double] = []
+            var rows = 0
+            for _ in 0..<3 {
+                let start = Date()
+                rows = 0
+                try Parquet.read(url, filter: filter, light: light, parallel: parallel, consume: { rows += $0.count }, report: { _ in })
+                times.append(Date().timeIntervalSince(start))
+            }
+            print("FILTER \(name): \(times.map { String(format: "%.3f", $0) }.joined(separator: " ")) s, \(rows) rows")
+        }
+        }
+    }
+
+    /// TRAVEL_PATH="a.parquet:b.parquet": the way to the map, each step
+    /// timed, with all the rows and with those the map needs.
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["TRAVEL_PATH"] != nil))
+    @MainActor func pathToMap() throws {
+        let urls = ProcessInfo.processInfo.environment["TRAVEL_PATH"]!.split(separator: ":").map { URL(fileURLWithPath: String($0)) }
+        func seconds(_ since: Date) -> String { String(format: "%.3f", Date().timeIntervalSince(since)) }
+        for light in [false, true, false, true] {
+            var start = Date()
+            let series = try RecordingLoader.load(urls, light: light) { _ in }
+            let load = seconds(start)
+            start = Date()
+            let dataset = Dataset(name: "bench", isLive: false, database: nil)
+            dataset.merge(series)
+            let merge = seconds(start)
+            let middle = (dataset.start + dataset.end) / 2
+            start = Date()
+            let entities = dataset.entities(at: middle)
+            let shown = seconds(start)
+            start = Date()
+            var points = 0
+            for entity in entities { points += dataset.track(for: entity.id, until: middle).map(\.points.count).reduce(0, +) }
+            let tracks = seconds(start)
+            let positions = series.map(\.positions.count).reduce(0, +)
+            print("PATH light \(light): load \(load) s, dataset \(merge) s, entities \(shown) s (\(entities.count)), every track \(tracks) s (\(points) points) · \(series.count) series, \(positions) positions")
         }
     }
 
