@@ -493,28 +493,10 @@ struct LiveSourceEditor: View {
                 }
                 .pickerStyle(.segmented)
                 if placedBy == .airport {
-                    TextField("Airport", text: Binding(get: { source.position ?? "" }, set: { source.position = $0 }),
-                              prompt: Text("LFBO, Blagnac…"))
-                    // Completion: the airports matching what is typed, but
-                    // not once one is chosen.
-                    let typed = source.position?.trimmingCharacters(in: .whitespaces) ?? ""
-                    let matches = typed.isEmpty ? [] : Airports.search(typed, limit: 5)
-                    if !(matches.count == 1 && matches[0].icao == typed.uppercased()), !matches.contains(where: { $0.icao == typed }) {
-                        ForEach(matches) { airport in
-                            Button {
-                                source.position = airport.icao
-                            } label: {
-                                LabeledContent(airport.name) {
-                                    Text(airport.icao).monospaced()
-                                }
-                                .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.plain)
-                        }
-                    }
+                    AirportField(code: Binding(get: { source.position ?? "" }, set: { source.position = $0 }))
                 } else {
-                    TextField("Latitude", value: $source.latitude, format: .number, prompt: Text("43.6293"))
-                    TextField("Longitude", value: $source.longitude, format: .number, prompt: Text("1.3678"))
+                    TextField("Latitude", value: $source.latitude, format: .number, prompt: Text("49.0097"))
+                    TextField("Longitude", value: $source.longitude, format: .number, prompt: Text("2.5479"))
                     TextField("Altitude (m)", value: $source.altitude, format: .number, prompt: Text("Optional"))
                 }
             }
@@ -637,5 +619,29 @@ struct LiveSourceEditor: View {
         }
         onSave(saved)
         dismiss()
+    }
+}
+
+/// An airport typed in, completed from a menu of the ones it matches (the
+/// field's own dropdown, macOS's completion).
+struct AirportField: View {
+    @Binding var code: String
+
+    var body: some View {
+        let field = TextField("Airport", text: $code, prompt: Text("LFPG, CDG…"))
+        if #available(macOS 15.0, *) {
+            let typed = code.trimmingCharacters(in: .whitespaces)
+            // None once one is chosen.
+            let matches = typed.isEmpty || Airports.search(typed, limit: 1).first?.icao == typed
+                ? [] : Airports.search(typed, limit: 8)
+            field.textInputSuggestions {
+                ForEach(matches) { airport in
+                    Text("\(airport.icao)  \(airport.name)")
+                        .textInputCompletion(airport.icao)
+                }
+            }
+        } else {
+            field
+        }
     }
 }
