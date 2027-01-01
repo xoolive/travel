@@ -114,6 +114,10 @@ import Testing
         let activity = series.map(\.activity.count).reduce(0, +)
         let positions = series.map(\.positions.count).reduce(0, +)
         print("MEMORY \(url.lastPathComponent): \(String(format: "%.0f", after - before)) MB, \(series.count) series, \(activity) messages, \(positions) positions")
+        // As the limit on every message would leave it.
+        dataset.forget(before: nil, detailsBefore: dataset.end + 1)
+        let thinned = footprint()
+        print("MEMORY thinned: \(String(format: "%.0f", thinned - before)) MB, \(dataset.series.map(\.activity.count).reduce(0, +)) times heard")
     }
 
     /// TRAVEL_ALTERNATE="A:B": a load of each to warm up, then A B A B…

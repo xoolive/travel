@@ -275,6 +275,85 @@ final class Dataset {
         revision += 1
     }
 
+    /// Live, what the memory limits let go (Settings ▸ Live): received
+    /// before `all`, forgotten; before `details`, only what the map needs
+    /// (positions, names, datalink; a time heard and a value of each kind
+    /// every 10 s; no interrogations). Returns whether anything went.
+    @discardableResult
+    func forget(before all: Double?, detailsBefore details: Double?) -> Bool {
+        var changed = false
+        func thinned(_ samples: [Sample], before cut: Double) -> [Sample] {
+            guard let first = samples.first, first.t < cut else { return samples }
+            var bucket = Int.min
+            return samples.filter { sample in
+                guard sample.t < cut else { return true }
+                let b = Int((sample.t / 10).rounded(.down))
+                defer { bucket = b }
+                return b != bucket
+            }
+        }
+        for i in series.indices {
+            var item = series[i]
+            let before = [item.activity.count, item.positions.count, item.uplinks.count, item.replies.count,
+                          item.channels.map(\.count).reduce(0, +), item.datalink.count, item.reported.count]
+            if let all {
+                item.activity.removeAll { $0 < all }
+                item.positions.removeAll { $0.t < all }
+                item.reported.removeAll { $0.t < all }
+                item.external.removeAll { $0.t < all }
+                item.alternate.removeAll { $0.t < all }
+                item.uplinks.removeAll { $0.t < all }
+                item.replies.removeAll { $0.t < all }
+                item.datalink.removeAll { $0.t < all }
+                for c in item.channels.indices { item.channels[c].removeAll { $0.t < all } }
+                for (c, samples) in item.externalChannels { item.externalChannels[c] = samples.filter { $0.t >= all } }
+            }
+            if let details {
+                if let first = item.activity.first, first < details {
+                    var bucket = Int.min
+                    item.activity = item.activity.filter { t in
+                        guard t < details else { return true }
+                        let b = Int((t / 10).rounded(.down))
+                        defer { bucket = b }
+                        return b != bucket
+                    }
+                }
+                item.uplinks.removeAll { $0.t < details }
+                item.replies.removeAll { $0.t < details }
+                for c in item.channels.indices { item.channels[c] = thinned(item.channels[c], before: details) }
+            }
+            let after = [item.activity.count, item.positions.count, item.uplinks.count, item.replies.count,
+                         item.channels.map(\.count).reduce(0, +), item.datalink.count, item.reported.count]
+            if after != before {
+                series[i] = item
+                changed = true
+            }
+        }
+        if let all {
+            let count = series.count
+            series.removeAll { item in
+                item.activity.isEmpty && item.positions.isEmpty && item.reported.isEmpty && item.external.isEmpty
+                    && item.uplinks.isEmpty && item.replies.isEmpty && item.datalink.isEmpty
+                    && item.channels.allSatisfy(\.isEmpty)
+            }
+            let stationCount = stations.count
+            stations.removeAll { $0.t < all }
+            if series.count != count || stations.count != stationCount { changed = true }
+            if changed {
+                index = Dictionary(uniqueKeysWithValues: series.enumerated().map { ($0.element.id, $0.offset) })
+                let firsts = series.flatMap { [$0.activity.first, $0.uplinks.first?.t, $0.datalink.first?.t].compactMap { $0 } }
+                start = firsts.min() ?? .infinity
+            }
+        }
+        guard changed else { return false }
+        interrogatorCache = nil
+        trackCache = nil
+        turbulenceCache = nil
+        plotCache = (0, [:])
+        revision += 1
+        return true
+    }
+
     /// Interrogations per interrogator code, and what each code tells:
     /// rotation period and candidate site. Rebuilt at most every 10 s live.
     private func interrogatorData() -> (logs: [String: InterrogationLog], interrogators: [String: Interrogator]) {

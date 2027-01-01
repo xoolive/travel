@@ -627,6 +627,7 @@ final class AppState {
         adoptPluggedReceivers()
         reloadOwnFlights()
         startUpcomingPlans()
+        startLiveLimits()
         if mapLayers.navaids { loadNavaids() }
         if mapLayers.airports { loadResolverAirports() }
         // The globe turns towards where the Mac is, unless data came first.
@@ -2784,6 +2785,39 @@ final class AppState {
                 loadError = error.localizedDescription
             }
             backfillProgress = nil
+        }
+    }
+
+    /// Settings ▸ Live: minutes every message is kept, hours positions are
+    /// (0: always).
+    static let liveDetailsMinutesKey = "live.detailsMinutes"
+    static let liveKeepHoursKey = "live.keepHours"
+
+    /// Once a minute, what was received live longer ago than the limits
+    /// let go.
+    private func startLiveLimits() {
+        Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(60))
+                self?.applyLiveLimits()
+            }
+        }
+    }
+
+    func applyLiveLimits() {
+        let defaults = UserDefaults.standard
+        let minutes = Double(defaults.integer(forKey: Self.liveDetailsMinutesKey))
+        let hours = Double(defaults.integer(forKey: Self.liveKeepHoursKey))
+        guard minutes > 0 || hours > 0 else { return }
+        let now = Date().timeIntervalSince1970
+        let live = liveDataset
+        guard live.forget(before: hours > 0 ? now - hours * 3600 : nil,
+                          detailsBefore: minutes > 0 ? now - minutes * 60 : nil) else { return }
+        if dataset === live {
+            revision = live.revision
+            if live.start.isFinite { rangeStart = live.start }
+            if currentTime < rangeStart { seek(to: rangeStart) }
+            refresh()
         }
     }
 

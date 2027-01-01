@@ -31,13 +31,29 @@ struct SettingsView: View {
 struct RecordSettings: View {
     let state: AppState
     @AppStorage(History.parquetMinutesKey) private var minutes = 10
+    @AppStorage(AppState.liveDetailsMinutesKey) private var detailsMinutes = 0
+    @AppStorage(AppState.liveKeepHoursKey) private var keepHours = 0
 
     var body: some View {
         Form {
-            Picker("Parquet file length", selection: $minutes) {
-                ForEach([1, 5, 10, 15, 30, 60], id: \.self) { Text("\($0) min").tag($0) }
+            Section {
+                Picker("Parquet file length", selection: $minutes) {
+                    ForEach([1, 5, 10, 15, 30, 60], id: \.self) { Text("\($0) min").tag($0) }
+                }
+                .onChange(of: minutes) { state.updateBeastRecording() }
             }
-            .onChange(of: minutes) { state.updateBeastRecording() }
+            Section("Live data in memory") {
+                Picker("Every message", selection: $detailsMinutes) {
+                    Text("Always").tag(0)
+                    ForEach([15, 30, 60, 120, 360], id: \.self) { Text($0 < 60 ? "\($0) min" : "\($0 / 60) h").tag($0) }
+                }
+                Picker("Positions", selection: $keepHours) {
+                    Text("Always").tag(0)
+                    ForEach([1, 6, 12, 24, 48], id: \.self) { Text("\($0) h").tag($0) }
+                }
+            }
+            .onChange(of: detailsMinutes) { state.applyLiveLimits() }
+            .onChange(of: keepHours) { state.applyLiveLimits() }
         }
         .formStyle(.grouped)
     }
