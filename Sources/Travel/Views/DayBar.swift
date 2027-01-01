@@ -15,12 +15,17 @@ struct DayBar: View {
 
     private var live: Bool { open == nil }
     /// Midnight UTC of the day shown.
+    /// Live: that of the clock (today, or yesterday gone back to).
     private var start: Double {
-        open?.start ?? (Date().timeIntervalSince1970 / 86_400).rounded(.down) * 86_400
+        open?.start ?? Self.midnight(live && state.dataset != nil ? state.currentTime : Date().timeIntervalSince1970)
     }
     private var dayID: String { open?.id ?? Self.dayFormatter.string(from: Date(timeIntervalSince1970: start)) }
-    /// Its files (today's, those written so far).
-    private var day: ParquetDays.Day? { open ?? state.parquetDays?.first { $0.start == start } }
+    /// The files shown: the day's; live, those of the last two days.
+    private var days: [ParquetDays.Day] {
+        if let open { return [open] }
+        let today = Self.midnight(Date().timeIntervalSince1970)
+        return (state.parquetDays ?? []).filter { $0.start >= today - 86_400 && $0.start <= today }
+    }
     /// What is read, in blue: live, what was received.
     private var shown: ClosedRange<Double>? {
         live ? (state.dataset == nil ? nil : state.rangeStart...max(state.rangeEnd, state.rangeStart + 1)) : state.dayWindow
@@ -30,20 +35,26 @@ struct DayBar: View {
     @State private var drag: (from: CGFloat, to: CGFloat)?
     @State private var zooming = false
 
-    /// Zoomed in, else the day; live, from an hour before what is recorded
-    /// or received to an hour after now.
+    /// Zoomed in, else the day; live, `liveRange` (across midnight).
     private var range: ClosedRange<Double> {
         if let zoom = state.dayZoom { return zoom }
         guard live else { return start...(start + 86_400) }
         let now = Date().timeIntervalSince1970
-        let first = min(spans.first?.from ?? now, shown?.lowerBound ?? now)
-        return max(start, first - 3600)...min(start + 86_400, now + 3600)
+        return Self.liveRange(now: now, first: min(spans.first?.from ?? now, shown?.lowerBound ?? now))
     }
+
+    /// Live: from an hour before the first thing recorded or received (at
+    /// most a day back) to an hour after now. It slides with the clock,
+    /// through midnight as through any other time.
+    static func liveRange(now: Double, first: Double) -> ClosedRange<Double> {
+        max(now - 86_400, min(first, now) - 3600)...(now + 3600)
+    }
+
+    static func midnight(_ t: Double) -> Double { (t / 86_400).rounded(.down) * 86_400 }
 
     /// Each file's span and size, in time order.
     private var spans: [(from: Double, to: Double, bytes: Int64)] {
-        guard let day else { return [] }
-        let starts = day.files.map { (ParquetDays.start(of: $0) ?? day.start, $0) }.sorted { $0.0 < $1.0 }
+        let starts = days.flatMap { day in day.files.map { (ParquetDays.start(of: $0) ?? day.start, $0) } }.sorted { $0.0 < $1.0 }
         return starts.enumerated().map { i, item in
             let next = i + 1 < starts.count ? starts[i + 1].0 : item.0 + 600
             let bytes = Int64((try? item.1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
@@ -219,7 +230,8 @@ struct DayBar: View {
                                 if b - a >= 600 { state.dayZoom = a...b }
                             } else {
                                 let middle = t(value.location.x), half = (range.upperBound - range.lowerBound) / 6
-                                let day = start...(start + 86_400)
+                                let now = Date().timeIntervalSince1970
+                                let day = live ? (now - 86_400)...(now + 3600) : start...(start + 86_400)
                                 let from = max(day.lowerBound, min(middle - half, day.upperBound - 2 * half))
                                 state.dayZoom = from...min(day.upperBound, from + max(2 * half, 600))
                             }
@@ -228,9 +240,15 @@ struct DayBar: View {
                         let time = t(value.location.x)
                         if let window = shown, window.contains(time), state.dataset != nil {
                             state.seek(to: time)
-                        } else if let day {
-                            // Live: the files recorded then, replayed.
-                            if live { state.open(day, zoom: false) }
+                        } else if let day = days.first(where: { $0.start <= time && time < $0.start + 86_400 }) {
+                            // Live: the files recorded then, replayed, the
+                            // bar as it was (within their day).
+                            if live {
+                                let shown = range
+                                state.open(day, zoom: false)
+                                let from = max(day.start, shown.lowerBound), to = min(day.start + 86_400, shown.upperBound)
+                                state.dayZoom = to - from < 86_400 ? from...to : nil
+                            }
                             state.loadDayWindow(at: time)
                         }
                     }
@@ -251,10 +269,20 @@ struct DayBar: View {
         return result
     }
 
-    private static func label(_ t: Double) -> String {
-        let seconds = Int(t.truncatingRemainder(dividingBy: 86_400))
+    /// Midnight by its date ("Jan 2"), other times by the hour.
+    static func label(_ t: Double) -> String {
+        let seconds = Int(t - midnight(t))
+        if seconds == 0 { return tickDateFormatter.string(from: Date(timeIntervalSince1970: t)) }
         return String(format: "%02d:%02d", seconds / 3600, seconds / 60 % 60)
     }
+
+    private static let tickDateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .gmt
+        formatter.dateFormat = "MMM d"
+        return formatter
+    }()
 
     private static let dayFormatter: DateFormatter = {
         let formatter = DateFormatter()
