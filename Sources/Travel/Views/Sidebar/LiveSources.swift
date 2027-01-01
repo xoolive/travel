@@ -24,11 +24,14 @@ struct LiveRow: View {
                     Text(source.name)
                         .lineLimit(1)
                 }
-                Text(caption)
-                    .font(.caption)
-                    .foregroundStyle(heldElsewhere ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+                // A free receiver says nothing here (as in radio).
+                if !(source.isDevice && caption == "Free") {
+                    Text(caption)
+                        .font(.caption)
+                        .foregroundStyle(heldElsewhere ? AnyShapeStyle(.orange) : AnyShapeStyle(.secondary))
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
                 if let identity {
                     // The port first: it tells identical dongles apart.
                     Text(identity)
