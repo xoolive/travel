@@ -595,23 +595,6 @@ final class Flightradar24Feed: LiveFeeding, @unchecked Sendable, RecordsLive {
         return nil
     }
 
-    /// fr24's configuration (no longer read): left for reference.
-    private static func fr24Configuration() -> (email: String, password: String)? {
-        let home = FileManager.default.homeDirectoryForCurrentUser
-        for path in ["Library/Application Support/fr24/fr24.conf", ".config/fr24/fr24.conf"] {
-            guard let text = try? String(contentsOf: home.appendingPathComponent(path), encoding: .utf8) else { continue }
-            var values: [String: String] = [:]
-            for line in text.split(whereSeparator: \.isNewline) {
-                let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
-                if parts.count == 2 { values[parts[0]] = parts[1] }
-            }
-            if let email = values["username"], let password = values["password"], !email.isEmpty, !password.isEmpty {
-                return (email, password)
-            }
-        }
-        return nil
-    }
-
     static func hasCredentials(of id: UUID) -> Bool { credentials(of: id) != nil }
 
     /// Logs in, at most once per 15 minutes after a refusal; nil: anonymous.
