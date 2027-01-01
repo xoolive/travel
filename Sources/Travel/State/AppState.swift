@@ -681,7 +681,9 @@ final class AppState {
                 return LatLon(latitude: latitude, longitude: longitude)
             }
         }
-        return here
+        // The Mac's, asked for to services (Flightradar24's area): to a
+        // tenth of a degree, no closer.
+        return here.map { LatLon(latitude: ($0.latitude * 10).rounded() / 10, longitude: ($0.longitude * 10).rounded() / 10) }
     }
 
     /// A live source being added or edited (its sheet open).
