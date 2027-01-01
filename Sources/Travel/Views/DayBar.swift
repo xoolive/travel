@@ -54,11 +54,12 @@ struct DayBar: View {
 
     /// Each file's span and size, in time order.
     private var spans: [(from: Double, to: Double, bytes: Int64)] {
-        let starts = days.flatMap { day in day.files.map { (ParquetDays.start(of: $0) ?? day.start, $0) } }.sorted { $0.0 < $1.0 }
+        let starts = days.flatMap { day in day.files.map { (ParquetDays.start(of: $0) ?? day.start, $0, day) } }.sorted { $0.0 < $1.0 }
         return starts.enumerated().map { i, item in
-            let next = i + 1 < starts.count ? starts[i + 1].0 : item.0 + 600
+            let next = i + 1 < starts.count ? starts[i + 1].0 : .infinity
             let bytes = Int64((try? item.1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
-            return (item.0, min(next, item.0 + ParquetDays.fileLength), bytes)
+            let end = item.2.end(of: item.1) ?? item.0 + ParquetDays.fileLength
+            return (item.0, max(item.0 + 1, min(next, end)), bytes)
         }
     }
 
@@ -142,7 +143,7 @@ struct DayBar: View {
         .task(id: live) {
             while live, !Task.isCancelled {
                 state.scanParquetDays()
-                try? await Task.sleep(for: .seconds(300))
+                try? await Task.sleep(for: .seconds(60))
             }
         }
     }

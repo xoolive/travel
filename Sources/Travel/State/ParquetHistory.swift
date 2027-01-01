@@ -6,7 +6,15 @@ extension AppState {
     func scanParquetDays() {
         Task {
             let days = await Task.detached(priority: .utility) { ParquetDays.scan() }.value
+            // Days written to since: counted again.
+            for day in days where parquetDays?.first(where: { $0.id == day.id })?.bytes != day.bytes {
+                parquetAircraft[day.id] = nil
+            }
             parquetDays = days
+            // The day open, with its files now (its bar, what is read next).
+            if let open = openDay, let now = days.first(where: { $0.id == open.id }), now != open {
+                openDay = now
+            }
         }
     }
 
@@ -28,8 +36,8 @@ extension AppState {
         openDay = day
         guard zoom else { return }
         let starts = day.files.compactMap(ParquetDays.start(of:))
-        if let first = starts.min(), let last = starts.max() {
-            let from = max(day.start, first - 3600), to = min(day.start + 86_400, last + 600 + 3600)
+        if let first = starts.min(), let last = day.files.compactMap(day.end(of:)).max() {
+            let from = max(day.start, first - 3600), to = min(day.start + 86_400, last + 3600)
             dayZoom = to - from < 86_400 ? from...to : nil
         }
     }

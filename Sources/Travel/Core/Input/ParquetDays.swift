@@ -12,8 +12,16 @@ enum ParquetDays {
         /// In time order.
         let files: [URL]
         let bytes: Int64
+        /// When each file was last written (its end), by path.
+        var ends: [String: Double] = [:]
 
         var folder: URL? { files.first?.deletingLastPathComponent() }
+
+        /// When a file's messages end: when it was last written, else
+        /// `fileLength` after its start.
+        func end(of file: URL) -> Double? {
+            ends[file.path] ?? ParquetDays.start(of: file).map { $0 + ParquetDays.fileLength }
+        }
     }
 
     /// Every day with a complete file, latest first.
@@ -24,10 +32,14 @@ enum ParquetDays {
             guard name.hasPrefix("date="), let start = dayStart(String(name.dropFirst(5))) else { return nil }
             let files = Parquet.files(in: folder)
             guard !files.isEmpty else { return nil }
-            let bytes = files.reduce(Int64(0)) { total, url in
-                total + Int64((try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0)
+            var bytes = Int64(0)
+            var ends: [String: Double] = [:]
+            for url in files {
+                let values = try? url.resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+                bytes += Int64(values?.fileSize ?? 0)
+                ends[url.path] = values?.contentModificationDate?.timeIntervalSince1970
             }
-            return Day(id: String(name.dropFirst(5)), start: start, files: files, bytes: bytes)
+            return Day(id: String(name.dropFirst(5)), start: start, files: files, bytes: bytes, ends: ends)
         }
         .sorted { $0.start > $1.start }
     }
@@ -52,7 +64,8 @@ enum ParquetDays {
         return formatter.date(from: stamp)?.timeIntervalSince1970
     }
 
-    /// jet1090 starts a file every 10 minutes.
+    /// How long a file lasts when its end is not known (Travel's default;
+    /// Settings ▸ Record sets it, and a file stops with the recording).
     static let fileLength = 600.0
 
     /// The files holding messages between two times: those starting
@@ -60,10 +73,10 @@ enum ParquetDays {
     /// of hours before, the receiver stopped in between).
     static func files(from: Double, to: Double, in days: [Day]) -> [URL] {
         let all = days.filter { $0.start < to && $0.start + 86_400 > from - 3600 }
-            .flatMap(\.files)
-            .compactMap { url in start(of: url).map { (url, $0) } }
+            .flatMap { day in day.files.map { (day, $0) } }
+            .compactMap { day, url in start(of: url).map { (url, $0, day.end(of: url) ?? $0 + fileLength) } }
             .sorted { $0.1 < $1.1 }
-        let before = all.last { $0.1 <= from }.flatMap { $0.1 + fileLength > from ? $0 : nil }
+        let before = all.last { $0.1 <= from }.flatMap { $0.2 > from ? $0 : nil }
         return all.filter { $0.1 > from && $0.1 < to }.map(\.0) + (before.map { [$0.0] } ?? [])
     }
 

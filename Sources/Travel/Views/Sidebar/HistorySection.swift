@@ -208,7 +208,7 @@ struct HistorySection: View {
             ForEach(days) { day in
                 let trips = state.trips(of: day)
                 dayRow(day, trips: trips.count)
-                    .onAppear { state.countAircraft(day) }
+                    .task(id: day) { state.countAircraft(day) }
                 if openDays.contains(day.id) {
                     ForEach(trips) { entry in
                         HistoryRow(entry: entry)
