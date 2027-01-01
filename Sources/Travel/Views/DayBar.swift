@@ -6,18 +6,43 @@ import SwiftUI
 /// click or a drag moves the clock, played back or forth, and reads 30
 /// minutes from where it ends when that is not read yet. ⌘-drag zooms into
 /// what it spans, ⌘-click in three times around it, a double click out.
+/// Live, it is today's: what was received live in blue, the present at
+/// its right; earlier, the files recorded, replayed from a click.
 struct DayBar: View {
     @Bindable var state: AppState
-    let day: ParquetDays.Day
+    /// The day open; nil: today, live.
+    let open: ParquetDays.Day?
+
+    private var live: Bool { open == nil }
+    /// Midnight UTC of the day shown.
+    private var start: Double {
+        open?.start ?? (Date().timeIntervalSince1970 / 86_400).rounded(.down) * 86_400
+    }
+    private var dayID: String { open?.id ?? Self.dayFormatter.string(from: Date(timeIntervalSince1970: start)) }
+    /// Its files (today's, those written so far).
+    private var day: ParquetDays.Day? { open ?? state.parquetDays?.first { $0.start == start } }
+    /// What is read, in blue: live, what was received.
+    private var shown: ClosedRange<Double>? {
+        live ? (state.dataset == nil ? nil : state.rangeStart...max(state.rangeEnd, state.rangeStart + 1)) : state.dayWindow
+    }
 
     /// A ⌘-drag: what it spans.
     @State private var drag: (from: CGFloat, to: CGFloat)?
     @State private var zooming = false
 
-    private var range: ClosedRange<Double> { state.dayZoom ?? day.start...(day.start + 86_400) }
+    /// Zoomed in, else the day; live, from an hour before what is recorded
+    /// or received to an hour after now.
+    private var range: ClosedRange<Double> {
+        if let zoom = state.dayZoom { return zoom }
+        guard live else { return start...(start + 86_400) }
+        let now = Date().timeIntervalSince1970
+        let first = min(spans.first?.from ?? now, shown?.lowerBound ?? now)
+        return max(start, first - 3600)...min(start + 86_400, now + 3600)
+    }
 
     /// Each file's span and size, in time order.
     private var spans: [(from: Double, to: Double, bytes: Int64)] {
+        guard let day else { return [] }
         let starts = day.files.map { (ParquetDays.start(of: $0) ?? day.start, $0) }.sorted { $0.0 < $1.0 }
         return starts.enumerated().map { i, item in
             let next = i + 1 < starts.count ? starts[i + 1].0 : item.0 + 600
@@ -28,15 +53,27 @@ struct DayBar: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            Button(action: state.togglePlayback) {
-                Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
-                    .font(.title3)
-                    .frame(width: 24, height: 24)
+            if live {
+                Button(action: state.followLive) {
+                    Text("LIVE")
+                        .font(.caption.weight(.bold))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(state.following ? Color.red : Color.gray.opacity(0.4), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                .help("Return to the present")
+            } else {
+                Button(action: state.togglePlayback) {
+                    Image(systemName: state.isPlaying ? "pause.fill" : "play.fill")
+                        .font(.title3)
+                        .frame(width: 24, height: 24)
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.space, modifiers: [])
+                .disabled(state.dataset == nil)
             }
-            .buttonStyle(.plain)
-            .keyboardShortcut(.space, modifiers: [])
-            .disabled(state.dataset == nil)
-            if state.canGoLive {
+            if !live, state.canGoLive {
                 Button {
                     state.closeDay()
                     state.goLive()
@@ -54,7 +91,7 @@ struct DayBar: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 4) {
                     step(back: true)
-                    Text(day.id).font(.callout.monospacedDigit())
+                    Text(dayID).font(.callout.monospacedDigit())
                     step(back: false)
                 }
                 HStack(spacing: 4) {
@@ -69,31 +106,42 @@ struct DayBar: View {
 
             track.frame(height: 40)
 
-            Picker("Speed", selection: $state.speed) {
-                ForEach(ClockBar.speeds, id: \.self) { Text("\(Int($0))×").tag($0) }
+            if !live {
+                Picker("Speed", selection: $state.speed) {
+                    ForEach(ClockBar.speeds, id: \.self) { Text("\(Int($0))×").tag($0) }
+                }
+                .labelsHidden()
+                .fixedSize()
             }
-            .labelsHidden()
-            .fixedSize()
             if state.dayZoom != nil {
                 Button { state.dayZoom = nil } label: { Image(systemName: "arrow.left.and.right") }
                     .buttonStyle(.plain)
                     .help("The whole day (or double click)")
             }
-            Button { state.closeDay() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
-                .buttonStyle(.plain)
-                .help("Close the day")
+            if !live {
+                Button { state.closeDay() } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain)
+                    .help("Close the day")
+            }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .floatingPanel(corner: 14)
+        // Live: today's files as they are written.
+        .task(id: live) {
+            while live, !Task.isCancelled {
+                state.scanParquetDays()
+                try? await Task.sleep(for: .seconds(300))
+            }
+        }
     }
 
     private func step(back: Bool) -> some View {
-        Button { state.openDay(after: !back) } label: {
+        Button { state.openDay(after: !back, from: start) } label: {
             Image(systemName: back ? "chevron.left" : "chevron.right").font(.caption.weight(.semibold))
         }
         .buttonStyle(.plain)
-        .disabled(!state.hasDay(after: !back))
+        .disabled(!state.hasDay(after: !back, from: start))
         .help(back ? "The day before" : "The day after")
     }
 
@@ -120,7 +168,7 @@ struct DayBar: View {
                     .frame(width: width, height: 14)
                     .offset(y: 14)
                 // What is read, cut at the ends of what is shown.
-                if let window = state.dayWindow, window.upperBound > range.lowerBound, window.lowerBound < range.upperBound {
+                if let window = shown, window.upperBound > range.lowerBound, window.lowerBound < range.upperBound {
                     RoundedRectangle(cornerRadius: 3)
                         .fill(Color.accentColor.opacity(0.45))
                         .frame(width: max(2, x(window.upperBound) - x(window.lowerBound)), height: 14)
@@ -159,7 +207,7 @@ struct DayBar: View {
                         }
                         // Scrubbing through what is read.
                         let time = t(value.location.x)
-                        if let window = state.dayWindow, window.contains(time), state.dataset != nil {
+                        if let window = shown, window.contains(time), state.dataset != nil {
                             state.seek(to: time)
                         }
                     }
@@ -171,16 +219,18 @@ struct DayBar: View {
                                 if b - a >= 600 { state.dayZoom = a...b }
                             } else {
                                 let middle = t(value.location.x), half = (range.upperBound - range.lowerBound) / 6
-                                let day = self.day.start...(self.day.start + 86_400)
+                                let day = start...(start + 86_400)
                                 let from = max(day.lowerBound, min(middle - half, day.upperBound - 2 * half))
                                 state.dayZoom = from...min(day.upperBound, from + max(2 * half, 600))
                             }
                             return
                         }
                         let time = t(value.location.x)
-                        if let window = state.dayWindow, window.contains(time), state.dataset != nil {
+                        if let window = shown, window.contains(time), state.dataset != nil {
                             state.seek(to: time)
-                        } else {
+                        } else if let day {
+                            // Live: the files recorded then, replayed.
+                            if live { state.open(day, zoom: false) }
                             state.loadDayWindow(at: time)
                         }
                     }
@@ -205,6 +255,14 @@ struct DayBar: View {
         let seconds = Int(t.truncatingRemainder(dividingBy: 86_400))
         return String(format: "%02d:%02d", seconds / 3600, seconds / 60 % 60)
     }
+
+    private static let dayFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = .gmt
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter
+    }()
 
     private static func clock(_ t: Double) -> String {
         let seconds = Int(t.truncatingRemainder(dividingBy: 86_400))

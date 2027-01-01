@@ -160,12 +160,13 @@ struct ContentView: View {
                         .clipShape(RoundedRectangle(cornerRadius: Layout.corner, style: .continuous))
                         .floatingPanel()
                 }
-                if let day = state.openDay {
-                    DayBar(state: state, day: day)
+                // A receivers' day, or today's live.
+                if state.openDay != nil || state.dataset?.isLive == true {
+                    DayBar(state: state, open: state.openDay)
                         .frame(maxWidth: 900)
                         .padding(.trailing, 110)
                 }
-                if state.openDay == nil, state.dataset != nil || state.replaysVorOnly {
+                if state.openDay == nil, state.dataset?.isLive != true, state.dataset != nil || state.replaysVorOnly {
                     ClockBar(state: state)
                         .frame(maxWidth: 900)
                         // Clear of the map's compass and zoom buttons.
