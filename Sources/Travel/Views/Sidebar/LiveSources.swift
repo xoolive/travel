@@ -307,6 +307,8 @@ struct LiveSourceEditor: View {
     enum PlacedBy { case airport, coordinates }
     /// How a Beast receiver's position is given.
     @State private var placedBy = PlacedBy.airport
+    /// Another source of the service whose saved secret this one takes.
+    @State private var reuse: UUID?
     @State private var seroSensors: [SeroSensor] = []
     @State private var seroLoading = false
     @State private var seroError: String?
@@ -349,6 +351,38 @@ struct LiveSourceEditor: View {
     /// Whether this source's secret is saved (editing it).
     private func saved(_ account: String) -> Bool {
         !isNew && Keychain.read(account, of: source.id)?.isEmpty == false
+    }
+
+    /// The keychain account of the mode's secret (Flightradar24: the login).
+    private var secretAccount: String? {
+        switch mode {
+        case .airframes: AirframesFeed.tokenAccount
+        case .sero: SeroFeed.tokenAccount
+        case .flightradar24: Flightradar24Feed.credentialsAccount
+        default: nil
+        }
+    }
+
+    /// Other sources of the kind with their secret saved: theirs can be
+    /// taken (never shown), a new source not having one yet.
+    private var reusable: [LiveSource] {
+        guard let account = secretAccount, !saved(account) else { return [] }
+        return state.liveSources.filter {
+            $0.id != source.id && Mode($0) == mode && Keychain.read(account, of: $0.id)?.isEmpty == false
+        }
+    }
+
+    /// Reuse, else typed in: the picker over the secret's fields.
+    @ViewBuilder private var reuseField: some View {
+        let others = reusable
+        if !others.isEmpty {
+            Picker("Account", selection: $reuse) {
+                Text("New").tag(UUID?.none)
+                ForEach(others) { other in
+                    Text("Same as \(other.name)").tag(UUID?.some(other.id))
+                }
+            }
+        }
     }
 
     private func secretPrompt(_ account: String, _ otherwise: String) -> Text {
@@ -399,6 +433,7 @@ struct LiveSourceEditor: View {
         }
         .frame(width: 460)
         // A SeRo source's sensors listed again, to change the choice.
+        .onChange(of: mode) { reuse = nil }
         .task(id: mode) {
             if mode == .sero, saved(SeroFeed.tokenAccount), seroSensors.isEmpty { loadSeroSensors() }
         }
@@ -434,7 +469,10 @@ struct LiveSourceEditor: View {
             }
         case .airframes:
             Section {
-                SecureField("Token", text: $token, prompt: secretPrompt(AirframesFeed.tokenAccount, "Optional"))
+                reuseField
+                if reuse == nil {
+                    SecureField("Token", text: $token, prompt: secretPrompt(AirframesFeed.tokenAccount, "Optional"))
+                }
                 TextField("Radius (km)", value: $source.radius, format: .number, prompt: Text("Everything"))
                 // While Live ▸ Record is on.
                 Picker("Record", selection: Binding(get: { source.record == .everything ? .everything : .kept }, set: { source.record = $0 })) {
@@ -446,20 +484,26 @@ struct LiveSourceEditor: View {
             }
         case .flightradar24:
             Section {
-                TextField("Email", text: $email, prompt: secretPrompt(Flightradar24Feed.credentialsAccount, "Optional"))
-                SecureField("Password", text: $password, prompt: secretPrompt(Flightradar24Feed.credentialsAccount, "Optional"))
+                reuseField
+                if reuse == nil {
+                    TextField("Email", text: $email, prompt: secretPrompt(Flightradar24Feed.credentialsAccount, "Optional"))
+                    SecureField("Password", text: $password, prompt: secretPrompt(Flightradar24Feed.credentialsAccount, "Optional"))
+                }
                 TextField("Area (± °)", value: $source.span, format: .number, prompt: Text("None"))
             } footer: {
                 footer("Asked every 10 s for your flights in progress and the selected aircraft; with an area, everything within so many degrees north, south, west and east of the aircraft followed, else this Mac. While Live ▸ Record is on, your flights' tracks go to \(History.displayFolder)/flightradar24/. Without an account, fewer fields.")
             }
         case .sero:
             Section {
-                SecureField("Token", text: $token, prompt: secretPrompt(SeroFeed.tokenAccount, "Required"))
+                reuseField
+                if reuse == nil {
+                    SecureField("Token", text: $token, prompt: secretPrompt(SeroFeed.tokenAccount, "Required"))
+                }
                 LabeledContent("Sensors") {
                     HStack {
                         if seroLoading { ProgressView().controlSize(.small) }
                         Button("Load", action: loadSeroSensors)
-                            .disabled(seroLoading || (token.isEmpty && !saved(SeroFeed.tokenAccount)))
+                            .disabled(seroLoading || (token.isEmpty && !saved(SeroFeed.tokenAccount) && reuse == nil))
                     }
                 }
                 if let seroError {
@@ -537,13 +581,14 @@ struct LiveSourceEditor: View {
         case .airframes: !taken.contains(.airframes)
         case .flightradar24: true
         case .digitraffic: !taken.contains(.digitraffic)
-        case .sero: !(source.sensors ?? []).isEmpty && (saved(SeroFeed.tokenAccount) || !SeroFeed.cleaned(token).isEmpty)
+        case .sero: !(source.sensors ?? []).isEmpty && (saved(SeroFeed.tokenAccount) || reuse != nil || !SeroFeed.cleaned(token).isEmpty)
         }
     }
 
     /// The token typed, else this source's saved one.
     private var currentSeroToken: String {
         let typed = SeroFeed.cleaned(token)
+        if let reuse, typed.isEmpty { return Keychain.read(SeroFeed.tokenAccount, of: reuse) ?? "" }
         return typed.isEmpty ? Keychain.read(SeroFeed.tokenAccount, of: source.id) ?? "" : typed
     }
 
@@ -623,6 +668,10 @@ struct LiveSourceEditor: View {
                 // Another account: its own token.
                 Keychain.write("", Flightradar24Feed.tokenAccount, of: saved.id)
             }
+        }
+        // Another source's secret, copied as this one's own.
+        if let reuse, let account = secretAccount, let secret = Keychain.read(account, of: reuse) {
+            Keychain.write(secret, account, of: saved.id)
         }
         onSave(saved)
         dismiss()
