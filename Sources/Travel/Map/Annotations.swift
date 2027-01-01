@@ -30,10 +30,38 @@ final class TargetAnnotation: NSObject, MKAnnotation {
     }
 }
 
-/// An icon that reports when the pointer enters or leaves it.
+/// An icon that reports when the pointer enters or leaves it. A click
+/// released where it went down selects it; a drag from it pans the map.
 final class TargetView: MKAnnotationView {
     var onHover: (TargetAnnotation?) -> Void = { _ in }
+    var onClick: (TargetView) -> Void = { _ in }
     private var area: NSTrackingArea?
+    private var down: NSPoint?
+    private var dragging = false
+
+    override func mouseDown(with event: NSEvent) {
+        down = event.locationInWindow
+        dragging = false
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let down else { return }
+        let here = event.locationInWindow
+        if !dragging, hypot(here.x - down.x, here.y - down.y) < 4 { return }
+        dragging = true
+        // The map under it, moved as a drag on it would.
+        var ancestor = superview
+        while let view = ancestor, !(view is MKMapView) { ancestor = view.superview }
+        guard let map = ancestor as? MKMapView else { return }
+        let up: CGFloat = map.isFlipped ? -1 : 1
+        let center = CGPoint(x: map.bounds.midX - event.deltaX, y: map.bounds.midY + up * event.deltaY)
+        map.setCenter(map.convert(center, toCoordinateFrom: map), animated: false)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { down = nil; dragging = false }
+        if down != nil, !dragging { onClick(self) }
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()

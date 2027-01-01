@@ -275,6 +275,20 @@ final class Dataset {
         revision += 1
     }
 
+    /// About what the series take in memory, bytes: their arrays as
+    /// allocated (what the memory limit counts).
+    var estimatedBytes: Int {
+        func size<T>(_ array: [T]) -> Int { array.capacity * MemoryLayout<T>.stride }
+        var total = size(stations)
+        for item in series {
+            total += size(item.activity) + size(item.positions) + size(item.reported) + size(item.external)
+                + size(item.alternate) + size(item.uplinks) + size(item.replies) + size(item.datalink)
+                + item.channels.map(size).reduce(0, +) + item.externalChannels.values.map(size).reduce(0, +)
+                + MemoryLayout<Series>.stride
+        }
+        return total
+    }
+
     /// Live, what the memory limits let go (Settings ▸ Live): received
     /// before `all`, forgotten; before `details`, only what the map needs
     /// (positions, names, datalink; a time heard and a value of each kind
@@ -296,16 +310,22 @@ final class Dataset {
             var item = series[i]
             let before = [item.activity.count, item.positions.count, item.uplinks.count, item.replies.count,
                           item.channels.map(\.count).reduce(0, +), item.datalink.count, item.reported.count]
+            // New arrays, not emptied ones: their memory goes.
+            func keep<T>(_ array: inout [T], _ time: (T) -> Double, after cut: Double) {
+                if let first = array.first, time(first) < cut || array.contains(where: { time($0) < cut }) {
+                    array = array.filter { time($0) >= cut }
+                }
+            }
             if let all {
-                item.activity.removeAll { $0 < all }
-                item.positions.removeAll { $0.t < all }
-                item.reported.removeAll { $0.t < all }
-                item.external.removeAll { $0.t < all }
-                item.alternate.removeAll { $0.t < all }
-                item.uplinks.removeAll { $0.t < all }
-                item.replies.removeAll { $0.t < all }
-                item.datalink.removeAll { $0.t < all }
-                for c in item.channels.indices { item.channels[c].removeAll { $0.t < all } }
+                keep(&item.activity, { $0 }, after: all)
+                keep(&item.positions, \.t, after: all)
+                keep(&item.reported, \.t, after: all)
+                keep(&item.external, \.t, after: all)
+                keep(&item.alternate, \.t, after: all)
+                keep(&item.uplinks, \.t, after: all)
+                keep(&item.replies, \.t, after: all)
+                keep(&item.datalink, \.t, after: all)
+                for c in item.channels.indices { keep(&item.channels[c], \.t, after: all) }
                 for (c, samples) in item.externalChannels { item.externalChannels[c] = samples.filter { $0.t >= all } }
             }
             if let details {
@@ -318,8 +338,8 @@ final class Dataset {
                         return b != bucket
                     }
                 }
-                item.uplinks.removeAll { $0.t < details }
-                item.replies.removeAll { $0.t < details }
+                keep(&item.uplinks, \.t, after: details)
+                keep(&item.replies, \.t, after: details)
                 for c in item.channels.indices { item.channels[c] = thinned(item.channels[c], before: details) }
             }
             let after = [item.activity.count, item.positions.count, item.uplinks.count, item.replies.count,
@@ -337,7 +357,7 @@ final class Dataset {
                     && item.channels.allSatisfy(\.isEmpty)
             }
             let stationCount = stations.count
-            stations.removeAll { $0.t < all }
+            if stations.contains(where: { $0.t < all }) { stations = stations.filter { $0.t >= all } }
             if series.count != count || stations.count != stationCount { changed = true }
             if changed {
                 index = Dictionary(uniqueKeysWithValues: series.enumerated().map { ($0.element.id, $0.offset) })

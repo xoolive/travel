@@ -531,6 +531,10 @@ struct GlobeView: NSViewRepresentable {
                 guard let self, let mapView else { return }
                 self.hover(hovered, on: mapView)
             }
+            (view as? TargetView)?.onClick = { [weak self, weak mapView] view in
+                guard let self, let mapView else { return }
+                self.select(view, on: mapView)
+            }
             let size = sizeLevel(for: mapView.camera.centerCoordinateDistance)
             let key = iconKey(for: annotation, frame: CameraFrame(mapView.camera), size: size)
             annotation.iconKey = key

@@ -49,4 +49,15 @@ import Testing
         #expect(dataset.forget(before: t0 + 7200, detailsBefore: nil))
         #expect(dataset.series.isEmpty)
     }
+
+    /// What the memory limit counts goes down as data goes.
+    @Test func estimateFollowsWhatIsKept() {
+        let (dataset, t0) = dataset()
+        let whole = dataset.estimatedBytes
+        dataset.forget(before: nil, detailsBefore: t0 + 7200)
+        let thinned = dataset.estimatedBytes
+        dataset.forget(before: t0 + 3600, detailsBefore: nil)
+        #expect(thinned < whole * 2 / 3)
+        #expect(dataset.estimatedBytes < thinned * 2 / 3)
+    }
 }

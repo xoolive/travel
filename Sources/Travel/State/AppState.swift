@@ -2792,10 +2792,14 @@ final class AppState {
     /// (0: always).
     static let liveDetailsMinutesKey = "live.detailsMinutes"
     static let liveKeepHoursKey = "live.keepHours"
+    /// MB the live data may take (0: no limit).
+    static let liveMemoryKey = "live.memoryMB"
+    static let liveDefaults = [liveDetailsMinutesKey: 60, liveKeepHoursKey: 6, liveMemoryKey: 1000]
 
     /// Once a minute, what was received live longer ago than the limits
     /// let go.
     private func startLiveLimits() {
+        UserDefaults.standard.register(defaults: Self.liveDefaults)
         Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(60))
@@ -2808,17 +2812,37 @@ final class AppState {
         let defaults = UserDefaults.standard
         let minutes = Double(defaults.integer(forKey: Self.liveDetailsMinutesKey))
         let hours = Double(defaults.integer(forKey: Self.liveKeepHoursKey))
-        guard minutes > 0 || hours > 0 else { return }
+        let megabytes = Double(defaults.integer(forKey: Self.liveMemoryKey))
+        guard minutes > 0 || hours > 0 || megabytes > 0 else { return }
         let now = Date().timeIntervalSince1970
         let live = liveDataset
-        guard live.forget(before: hours > 0 ? now - hours * 3600 : nil,
-                          detailsBefore: minutes > 0 ? now - minutes * 60 : nil) else { return }
+        var changed = live.forget(before: hours > 0 ? now - hours * 3600 : nil,
+                                  detailsBefore: minutes > 0 ? now - minutes * 60 : nil)
+        if megabytes > 0, Self.overLimit(live, megabytes) {
+            // Over: the details of the oldest first (the last 5 minutes
+            // kept whole), then the oldest itself.
+            var cut = live.start
+            while Self.overLimit(live, megabytes), cut < now - 300 {
+                cut = min(now - 300, cut + max(60, (now - cut) * 0.2))
+                if live.forget(before: nil, detailsBefore: cut) { changed = true }
+            }
+            while Self.overLimit(live, megabytes), live.start.isFinite, live.start < now - 60 {
+                let next = min(now - 60, live.start + max(60, (now - live.start) * 0.15))
+                if live.forget(before: next, detailsBefore: nil) { changed = true } else { break }
+            }
+        }
+        guard changed else { return }
         if dataset === live {
             revision = live.revision
             if live.start.isFinite { rangeStart = live.start }
             if currentTime < rangeStart { seek(to: rangeStart) }
             refresh()
         }
+    }
+
+    /// The estimate leaves out a fifth or so (names, indexes, allocations).
+    private static func overLimit(_ live: Dataset, _ megabytes: Double) -> Bool {
+        Double(live.estimatedBytes) * 1.2 > megabytes * 1_000_000
     }
 
     /// Forgets everything received live so far; sources keep running.

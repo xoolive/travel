@@ -15,8 +15,6 @@ struct SettingsView: View {
                 .tabItem { Label("Resolver", systemImage: "map") }
             HistorySettings(state: state)
                 .tabItem { Label("History", systemImage: "clock.arrow.circlepath") }
-            RecordSettings(state: state)
-                .tabItem { Label("Record", systemImage: "record.circle") }
             MapSettings(state: state)
                 .tabItem { Label("Map", systemImage: "globe") }
         }
@@ -25,45 +23,15 @@ struct SettingsView: View {
     }
 }
 
-// MARK: Record
-
-/// How Live ▸ Record writes.
-struct RecordSettings: View {
-    let state: AppState
-    @AppStorage(History.parquetMinutesKey) private var minutes = 10
-    @AppStorage(AppState.liveDetailsMinutesKey) private var detailsMinutes = 0
-    @AppStorage(AppState.liveKeepHoursKey) private var keepHours = 0
-
-    var body: some View {
-        Form {
-            Section {
-                Picker("Parquet file length", selection: $minutes) {
-                    ForEach([1, 5, 10, 15, 30, 60], id: \.self) { Text("\($0) min").tag($0) }
-                }
-                .onChange(of: minutes) { state.updateBeastRecording() }
-            }
-            Section("Live data in memory") {
-                Picker("Every message", selection: $detailsMinutes) {
-                    Text("Always").tag(0)
-                    ForEach([15, 30, 60, 120, 360], id: \.self) { Text($0 < 60 ? "\($0) min" : "\($0 / 60) h").tag($0) }
-                }
-                Picker("Positions", selection: $keepHours) {
-                    Text("Always").tag(0)
-                    ForEach([1, 6, 12, 24, 48], id: \.self) { Text("\($0) h").tag($0) }
-                }
-            }
-            .onChange(of: detailsMinutes) { state.applyLiveLimits() }
-            .onChange(of: keepHours) { state.applyLiveLimits() }
-        }
-        .formStyle(.grouped)
-    }
-}
-
 // MARK: History
 
 /// Where the past trips are read from, and where Travel records.
 struct HistorySettings: View {
     let state: AppState
+    @AppStorage(History.parquetMinutesKey) private var minutes = 10
+    @AppStorage(AppState.liveDetailsMinutesKey) private var detailsMinutes = AppState.liveDefaults[AppState.liveDetailsMinutesKey]!
+    @AppStorage(AppState.liveKeepHoursKey) private var keepHours = AppState.liveDefaults[AppState.liveKeepHoursKey]!
+    @AppStorage(AppState.liveMemoryKey) private var memory = AppState.liveDefaults[AppState.liveMemoryKey]!
     /// The folder set here, empty for the default (redraws the view).
     @State private var path = UserDefaults.standard.string(forKey: History.folderKey) ?? ""
 
@@ -85,6 +53,29 @@ struct HistorySettings: View {
             } header: {
                 Text("Data root folder")
             }
+            Section("Record") {
+                Picker("Parquet file length", selection: $minutes) {
+                    ForEach([1, 5, 10, 15, 30, 60], id: \.self) { Text("\($0) min").tag($0) }
+                }
+                .onChange(of: minutes) { state.updateBeastRecording() }
+            }
+            Section("Live data in memory") {
+                Picker("Every message", selection: $detailsMinutes) {
+                    Text("Always").tag(0)
+                    ForEach([15, 30, 60, 120, 360], id: \.self) { Text($0 < 60 ? "\($0) min" : "\($0 / 60) h").tag($0) }
+                }
+                Picker("Positions", selection: $keepHours) {
+                    Text("Always").tag(0)
+                    ForEach([1, 6, 12, 24, 48], id: \.self) { Text("\($0) h").tag($0) }
+                }
+                Picker("At most", selection: $memory) {
+                    Text("No limit").tag(0)
+                    ForEach([300, 500, 700, 1000, 2000], id: \.self) { Text($0 < 1000 ? "\($0) MB" : "\($0 / 1000) GB").tag($0) }
+                }
+            }
+            .onChange(of: detailsMinutes) { state.applyLiveLimits() }
+            .onChange(of: keepHours) { state.applyLiveLimits() }
+            .onChange(of: memory) { state.applyLiveLimits() }
         }
         .formStyle(.grouped)
     }
