@@ -644,7 +644,7 @@ struct GlobeView: NSViewRepresentable {
         /// A press on an icon: Travel's, not MapKit's (which selects every
         /// icon a drag passes over and does not pan). Moved, it pans the
         /// map; released where it went down, it selects the icon.
-        private var press: (start: NSPoint, view: MKAnnotationView, moved: Bool)?
+        private var press: (start: NSPoint, last: NSPoint, view: MKAnnotationView, moved: Bool)?
         private var pressMonitor: Any?
 
         func ownPresses(on map: MKMapView) {
@@ -656,17 +656,29 @@ struct GlobeView: NSViewRepresentable {
                     self.press = nil
                     guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
                           let view = Self.annotationView(at: event.locationInWindow, in: map) else { return event }
-                    self.press = (event.locationInWindow, view, false)
+                    self.press = (event.locationInWindow, event.locationInWindow, view, false)
                     return nil
                 case .leftMouseDragged:
                     guard var press = self.press else { return event }
                     let here = event.locationInWindow
                     if !press.moved, hypot(here.x - press.start.x, here.y - press.start.y) < 4 { return nil }
+                    // The place under the pointer stays under it: the camera
+                    // moves by what lies between where it was and where it is.
+                    let from = map.convert(map.convert(press.last, from: nil), toCoordinateFrom: map)
+                    let to = map.convert(map.convert(here, from: nil), toCoordinateFrom: map)
                     press.moved = true
+                    press.last = here
                     self.press = press
-                    let up: CGFloat = map.isFlipped ? -1 : 1
-                    let center = CGPoint(x: map.bounds.midX - event.deltaX, y: map.bounds.midY + up * event.deltaY)
-                    map.setCenter(map.convert(center, toCoordinateFrom: map), animated: false)
+                    guard CLLocationCoordinate2DIsValid(from), CLLocationCoordinate2DIsValid(to) else { return nil }
+                    var longitude = to.longitude - from.longitude
+                    if longitude > 180 { longitude -= 360 } else if longitude < -180 { longitude += 360 }
+                    let camera = map.camera.copy() as! MKMapCamera
+                    let center = camera.centerCoordinate
+                    var newLongitude = center.longitude - longitude
+                    if newLongitude > 180 { newLongitude -= 360 } else if newLongitude < -180 { newLongitude += 360 }
+                    camera.centerCoordinate = CLLocationCoordinate2D(
+                        latitude: max(-85, min(85, center.latitude - (to.latitude - from.latitude))), longitude: newLongitude)
+                    map.camera = camera
                     return nil
                 default:
                     guard let press = self.press else { return event }
