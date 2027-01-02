@@ -114,6 +114,7 @@ struct GlobeView: NSViewRepresentable {
     func makeNSView(context: Context) -> MKMapView {
         let map = MKMapView()
         map.delegate = context.coordinator
+        context.coordinator.ownPresses(on: map)
         map.showsCompass = true
         map.showsZoomControls = true
         map.isPitchEnabled = true
@@ -531,10 +532,6 @@ struct GlobeView: NSViewRepresentable {
                 guard let self, let mapView else { return }
                 self.hover(hovered, on: mapView)
             }
-            (view as? TargetView)?.onClick = { [weak self, weak mapView] view in
-                guard let self, let mapView else { return }
-                self.select(view, on: mapView)
-            }
             let size = sizeLevel(for: mapView.camera.centerCoordinateDistance)
             let key = iconKey(for: annotation, frame: CameraFrame(mapView.camera), size: size)
             annotation.iconKey = key
@@ -644,63 +641,62 @@ struct GlobeView: NSViewRepresentable {
             return renderer
         }
 
-        /// A selection waiting for the button to come up where it went
-        /// down: a drag starting on an aircraft pans the map, and selects
-        /// nothing.
-        private var pendingSelection: (point: NSPoint, view: MKAnnotationView, map: MKMapView)?
-        private var mouseUpMonitor: Any?
+        /// A press on an icon: Travel's, not MapKit's (which selects every
+        /// icon a drag passes over and does not pan). Moved, it pans the
+        /// map; released where it went down, it selects the icon.
+        private var press: (start: NSPoint, view: MKAnnotationView, moved: Bool)?
+        private var pressMonitor: Any?
 
-        /// A drag that began on an icon: it pans the map (MapKit would not).
-        private var dragMonitor: Any?
-        private var panning: MKMapView?
-
-        func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
-            let event = NSApp.currentEvent
-            switch event?.type {
-            case .leftMouseDown?:
-                break
-            case .leftMouseDragged?, .leftMouseUp?:
-                // Icons passed over while dragging: none selected.
-                if let annotation = view.annotation { mapView.deselectAnnotation(annotation, animated: false) }
-                return
-            default:
-                select(view, on: mapView)
-                return
-            }
-            if let annotation = view.annotation { mapView.deselectAnnotation(annotation, animated: false) }
-            pendingSelection = (NSEvent.mouseLocation, view, mapView)
-            if mouseUpMonitor == nil {
-                mouseUpMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseUp) { [weak self] event in
-                    if let self {
-                        self.panning = nil
-                        if let pending = self.pendingSelection {
-                            self.pendingSelection = nil
-                            let now = NSEvent.mouseLocation
-                            if hypot(now.x - pending.point.x, now.y - pending.point.y) < 4 {
-                                self.select(pending.view, on: pending.map)
-                            }
-                        }
-                    }
-                    return event
-                }
-            }
-            if dragMonitor == nil {
-                dragMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDragged) { [weak self] event in
-                    guard let self else { return event }
-                    if let pending = self.pendingSelection {
-                        let now = NSEvent.mouseLocation
-                        guard hypot(now.x - pending.point.x, now.y - pending.point.y) >= 4 else { return nil }
-                        // Moved: a drag, not a click.
-                        self.pendingSelection = nil
-                        self.panning = pending.map
-                    }
-                    guard let map = self.panning else { return event }
+        func ownPresses(on map: MKMapView) {
+            guard pressMonitor == nil else { return }
+            pressMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseDragged, .leftMouseUp]) { [weak self, weak map] event in
+                guard let self, let map, event.window === map.window else { return event }
+                switch event.type {
+                case .leftMouseDown:
+                    self.press = nil
+                    guard event.modifierFlags.intersection([.command, .option, .control, .shift]).isEmpty,
+                          let view = Self.annotationView(at: event.locationInWindow, in: map) else { return event }
+                    self.press = (event.locationInWindow, view, false)
+                    return nil
+                case .leftMouseDragged:
+                    guard var press = self.press else { return event }
+                    let here = event.locationInWindow
+                    if !press.moved, hypot(here.x - press.start.x, here.y - press.start.y) < 4 { return nil }
+                    press.moved = true
+                    self.press = press
                     let up: CGFloat = map.isFlipped ? -1 : 1
                     let center = CGPoint(x: map.bounds.midX - event.deltaX, y: map.bounds.midY + up * event.deltaY)
                     map.setCenter(map.convert(center, toCoordinateFrom: map), animated: false)
                     return nil
+                default:
+                    guard let press = self.press else { return event }
+                    self.press = nil
+                    if !press.moved { self.select(press.view, on: map) }
+                    return nil
                 }
             }
+        }
+
+        /// The icon under a point of the window, if any.
+        private static func annotationView(at point: NSPoint, in map: MKMapView) -> MKAnnotationView? {
+            var view = map.window?.contentView?.hitTest(point)
+            while let current = view {
+                if let annotation = current as? MKAnnotationView { return annotation }
+                if current === map { return nil }
+                view = current.superview
+            }
+            return nil
+        }
+
+        func mapView(_ mapView: MKMapView, didSelect view: MKAnnotationView) {
+            // Presses are handled above: MapKit's own selections while the
+            // button is down (or from pressure, or on release) are not.
+            let mouse: Set<NSEvent.EventType> = [.leftMouseDown, .leftMouseDragged, .leftMouseUp, .pressure]
+            if let event = NSApp.currentEvent, mouse.contains(event.type) || NSEvent.pressedMouseButtons & 1 != 0 {
+                if let annotation = view.annotation { mapView.deselectAnnotation(annotation, animated: false) }
+                return
+            }
+            select(view, on: mapView)
         }
 
         private func select(_ view: MKAnnotationView, on mapView: MKMapView) {
